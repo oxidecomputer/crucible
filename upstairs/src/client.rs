@@ -2683,7 +2683,6 @@ mod test {
         assert!(matches!(r, Ok(NegotiationResult::NotDone)));
         assert_eq!(client.region_uuid, RegionUuid::Known(new));
     }
-
 }
 
 /// Action requested by `DownstairsClient::select`
