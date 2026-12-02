@@ -1526,9 +1526,9 @@ impl DownstairsClient {
                 let new_uuid = region_def.uuid();
 
                 // The region UUID records whether a replace was requested
-                // since this client last sent us a UUID.  For a replacement,
-                // we also check that the connection mode is one a replaced
-                // client can be in.
+                // since this client last sent us a UUID, if it has sent one.
+                // For a replacement, we also check that the connection mode
+                // is one a replaced client can be in.
                 match self.region_uuid {
                     RegionUuid::Unknown => {}
                     RegionUuid::Known(uuid) => {
@@ -1551,7 +1551,8 @@ impl DownstairsClient {
                         if old == new_uuid {
                             // A replacement is always a new region, so it
                             // should never report the UUID of the region it
-                            // replaced.
+                            // replaced.  We do not support replacing a
+                            // downstairs back to the region it replaced.
                             panic!(
                                 "Replacement client:{} uuid:{new_uuid} \
                                  matches the replaced region ds_state:{:?} \
@@ -1976,14 +1977,13 @@ impl DownstairsClient {
 /// different, then we are attempting to connect to the wrong downstairs and
 /// must not connect.
 ///
-/// An `Option<Uuid>` only tells us whether we have a UUID, not that the
-/// downstairs was replaced and its UUID is about to change.  Because there
-/// is a delay between when we decide to replace a downstairs, and the new
-/// downstairs showing up and telling us its UUID, we indicate that here with
-/// the `Replacing` state.  This alerts us to the situation that we expect a
-/// new UUID to be coming, but also allows us to still report the old UUID
-/// which can be useful when logging the winding down of a task that was
-/// responsible for the connection to the old Downstairs.
+/// A UUID alone does not tell us that the downstairs was replaced and its UUID
+/// is about to change.  Because there is a delay between when we decide to
+/// replace a downstairs, and the new downstairs showing up and telling us its
+/// UUID, we indicate that here with the `Replacing` state.  This alerts us to
+/// the situation that we expect a new UUID to be coming, but also allows us to
+/// still report the old UUID which can be useful when logging the winding down
+/// of a task that was responsible for the connection to the old Downstairs.
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum RegionUuid {
     /// We have not received a region UUID yet
@@ -2588,7 +2588,7 @@ mod test {
     /// replacement's new region UUID
     ///
     /// `up_state` is our state when the client is replaced and restarted.
-    /// The replacement sends RegionInfo after we are back to Initializing.
+    /// The replacement sends RegionInfo while we are Initializing.
     fn check_replace_when_stopped_before_active(
         mut client: DownstairsClient,
         old: Uuid,
