@@ -1148,7 +1148,6 @@ impl Downstairs {
          * Set the next flush ID so we have if we need to repair.
          */
         self.next_flush = max_flush;
-        info!(self.log, "Next flush: {}", max_flush);
 
         /*
          * Determine what extents don't match and what to do
@@ -1165,6 +1164,16 @@ impl Downstairs {
                 max_gen,
             );
 
+            // Reconciliation stamps every extent it repairs with max_flush,
+            // so the first flush after it must use a newer number.
+            // Otherwise, an extent written after reconciliation can flush to
+            // the same generation and flush number as a copy that missed
+            // those writes, and live-repair will skip it (issue #1987).
+            // We must update this after we have picked the flush ID for
+            // reconciliation, otherwise we don't fix the issue in #1987
+            self.next_flush = max_flush + 1;
+            info!(self.log, "Next flush: {}", self.next_flush);
+
             let reconcile = ReconcileData::new(task_list);
 
             info!(
@@ -1180,6 +1189,7 @@ impl Downstairs {
 
             true
         } else {
+            info!(self.log, "Next flush: {}", self.next_flush);
             info!(self.log, "All extents match");
             false
         }
@@ -7810,10 +7820,6 @@ pub(crate) mod test {
             assert_eq!(ds.clients[cid].skipped_jobs.len(), 1);
         }
     }
-
-    // verify new work can progress with one failed downstairs.
-    // two failed downstairs, what to do?  All writes will fail, all flushes
-    // will fail, so, what?
 
     // What follows is a number of tests for the repair solver code,
     // specifically the repair_or_noop() function.  This set of tests
