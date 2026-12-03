@@ -1140,24 +1140,27 @@ impl DownstairsClient {
     /// _already_ be decrypted, with validated contexts stored in
     /// `responses.blocks`.
     ///
-    /// `mismatch` is added to the message if the read data does not match the
-    /// data from another client.  Used to help track down issue #1987.
+    /// Returns the read hash mismatch message if this client's read data does
+    /// not match the data from another client so the caller can add what it
+    /// knows about the other clients before it panics.  A mismatch on a
+    /// replayed read is only logged.
+    #[must_use]
     pub(crate) fn process_io_completion(
         &mut self,
         ds_id: JobId,
         job: &mut DownstairsIO,
         responses: Result<RawReadResponse, CrucibleError>,
         extent_info: Option<ExtentInfo>,
-        mismatch: Option<MismatchContext>,
-    ) {
+    ) -> Option<String> {
         if job.state[self.client_id] == IOState::Skipped {
             // This job was already marked as skipped, and at that time
             // all required action was taken on it.  We can drop any more
             // processing of it here and return.
             warn!(self.log, "Dropping already skipped job {}", ds_id);
-            return;
+            return None;
         }
 
+        let mut mismatch = None;
         let new_state = match responses {
             Ok(read_data) => {
                 // Messages have already been decrypted out-of-band
@@ -1175,7 +1178,7 @@ impl DownstairsClient {
                                 // XXX This will become the "force all
                                 // downstairs to stop and refuse to restart"
                                 // mode.
-                                let mut msg = format!(
+                                let msg = format!(
                                     "{} [{}] {} read hash mismatch\n\
                                         Expected {:x?}\n\
                                         Computed {:x?}\n\
@@ -1187,15 +1190,10 @@ impl DownstairsClient {
                                     read_data.blocks,
                                     job,
                                 );
-                                // Used to help track down issue #1987.
-                                if let Some(m) = mismatch {
-                                    msg.push('\n');
-                                    msg.push_str(&m.describe(&job.work));
-                                }
                                 if job.replay {
                                     info!(self.log, "REPLAY {msg}");
                                 } else {
-                                    panic!("{msg}");
+                                    mismatch = Some(msg);
                                 }
                             }
                         } else {
@@ -1282,6 +1280,8 @@ impl DownstairsClient {
             self.cfg.session_id,
             self.client_id,
         );
+
+        mismatch
     }
 
     /// Halts the client IO task, if not already disabled
@@ -1638,8 +1638,6 @@ impl DownstairsClient {
                     // Log the first extents, as startup reconcile does, so
                     // we can see what this downstairs came back with before
                     // live-repair compares it.
-                    //
-                    // Used to help track down issue #1987.
                     const MAX_LOG: usize = 12;
                     let n = flush_numbers.len().min(MAX_LOG);
                     let cid = self.client_id;
@@ -2092,8 +2090,6 @@ pub(crate) enum NegotiationResult {
 
 /// The state of the other clients and of live-repair.  We use this when a
 /// read's data does not match the data from another client.
-///
-/// Used to help track down issue #1987.
 #[derive(Debug)]
 pub(crate) struct MismatchContext {
     pub states: ClientData<DsState>,
@@ -2105,7 +2101,7 @@ pub(crate) struct MismatchContext {
 }
 
 impl MismatchContext {
-    fn describe(&self, work: &IOop) -> String {
+    pub(crate) fn describe(&self, work: &IOop) -> String {
         let states: Vec<String> =
             self.states.iter().map(|s| s.to_string()).collect();
         let repair = match self.repair {
