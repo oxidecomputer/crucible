@@ -1169,6 +1169,8 @@ impl Downstairs {
             // Otherwise, an extent written after reconciliation can flush to
             // the same generation and flush number as a copy that missed
             // those writes, and live-repair will skip it (issue #1987).
+            // We must update this after we have picked the flush ID for
+            // reconciliation, otherwise we don't fix the issue in #1987
             self.next_flush = max_flush + 1;
             info!(self.log, "Next flush: {}", self.next_flush);
 
