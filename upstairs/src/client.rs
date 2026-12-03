@@ -1141,7 +1141,7 @@ impl DownstairsClient {
     /// `responses.blocks`.
     ///
     /// `mismatch` is added to the message if the read data does not match the
-    /// data from another client.  Used to help track down issue #1987.
+    /// data from another client.
     pub(crate) fn process_io_completion(
         &mut self,
         ds_id: JobId,
@@ -1187,7 +1187,6 @@ impl DownstairsClient {
                                     read_data.blocks,
                                     job,
                                 );
-                                // Used to help track down issue #1987.
                                 if let Some(m) = mismatch {
                                     msg.push('\n');
                                     msg.push_str(&m.describe(&job.work));
@@ -1638,8 +1637,6 @@ impl DownstairsClient {
                     // Log the first extents, as startup reconcile does, so
                     // we can see what this downstairs came back with before
                     // live-repair compares it.
-                    //
-                    // Used to help track down issue #1987.
                     const MAX_LOG: usize = 12;
                     let n = flush_numbers.len().min(MAX_LOG);
                     let cid = self.client_id;
@@ -2092,8 +2089,6 @@ pub(crate) enum NegotiationResult {
 
 /// The state of the other clients and of live-repair.  We use this when a
 /// read's data does not match the data from another client.
-///
-/// Used to help track down issue #1987.
 #[derive(Debug)]
 pub(crate) struct MismatchContext {
     pub states: ClientData<DsState>,
