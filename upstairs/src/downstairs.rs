@@ -3464,23 +3464,6 @@ impl Downstairs {
          */
         let deactivate = matches!(up_state, UpstairsState::Deactivating { .. });
 
-        // If this read already has data from another client, collect what we
-        // would want to know if this client's data does not match it.
-        let mismatch = self
-            .ds_active
-            .get(&ds_id)
-            .is_some_and(|j| {
-                matches!(j.work, IOop::Read { .. }) && j.data.is_some()
-            })
-            .then(|| MismatchContext {
-                states: ClientData::from_fn(|cid| self.clients[cid].state()),
-                repair: self
-                    .repair
-                    .as_ref()
-                    .map(|r| (r.source_downstairs, r.active_extent, r.min_id)),
-                extent_size: self.ddef.as_ref().map(|d| d.extent_size().value),
-            });
-
         let Some(job) = self.ds_active.get_mut(&ds_id) else {
             error!(
                 self.clients[client_id].log,
@@ -3500,13 +3483,25 @@ impl Downstairs {
             return;
         };
 
-        self.clients[client_id].process_io_completion(
+        if let Some(msg) = self.clients[client_id].process_io_completion(
             ds_id,
             job,
             responses,
             extent_info,
-            mismatch,
-        );
+        ) {
+            // This client's read data does not match another client's.  Add
+            // the state of the other clients and of live-repair, then panic.
+            let context = MismatchContext {
+                states: ClientData::from_fn(|cid| self.clients[cid].state()),
+                repair: self
+                    .repair
+                    .as_ref()
+                    .map(|r| (r.source_downstairs, r.active_extent, r.min_id)),
+                extent_size: self.ddef.as_ref().map(|d| d.extent_size().value),
+            };
+            let work = &self.ds_active.get(&ds_id).unwrap().work;
+            panic!("{msg}\n{}", context.describe(work));
+        }
 
         // Decide what to do when we have an error from this IO.
         // Mark this downstairs as bad if this was a write or flush
