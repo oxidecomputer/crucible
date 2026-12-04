@@ -1,20 +1,20 @@
 [
   {
     "files": [
-      "system-illumos-propolis-server:default.log.1792707301",
-      "system-illumos-propolis-server:default.log"
+      "propolis.log.1",
+      "propolis.log"
     ],
     "run": {
-      "pid": 16155,
-      "started": "2026-10-22T22:11:49.515744806Z",
-      "first_record": "2026-10-22T22:11:49.515744806Z",
-      "propolis_version": "v0.1.0-948",
-      "propolis_commit": "3b60af5",
-      "crucible_commit": "bd62980710dd3d6d3524aa7f6617127942b75002",
-      "vmm_id": "5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6",
+      "pid": 2783,
+      "started": null,
+      "first_record": "2026-12-03T00:49:58.732163375Z",
+      "propolis_version": null,
+      "propolis_commit": null,
+      "crucible_commit": "ab60c84355b9f2a8f83f3938d9395e636421a1f9",
+      "vmm_id": "8bf427c4-3d57-48b2-b4fb-0728c4f477b7",
       "instance": {
-        "id": "617281d1-669b-4261-a215-3c32bb78a8af",
-        "name": "newallio-11-inst",
+        "id": "beeb78d6-544d-4239-8cd6-4095a149c95e",
+        "name": "newallio-68-inst",
         "silo_id": "7bd7623a-68ed-4636-8ecb-b59e3b068787",
         "project_id": "759beaf2-517d-4d24-bc17-1eed69bc8801",
         "sled_id": "db183874-65b5-4263-a1c1-ddb2737ae0e9",
@@ -24,14 +24,14 @@
       },
       "disks": [
         {
-          "name": "newallio-11-disk1",
-          "device_id": "3c432392-26fe-4e12-94b0-a5c0ac6a25f0:device",
+          "name": "newallio-68-disk2",
+          "device_id": "9f648aea-8611-4631-b25e-ff9071572761:device",
           "kind": "nvme",
-          "pci": "0.17.0",
-          "backend_id": "3c432392-26fe-4e12-94b0-a5c0ac6a25f0",
+          "pci": "0.18.0",
+          "backend_id": "9f648aea-8611-4631-b25e-ff9071572761",
           "crucible": {
-            "upstairs_id": "3c432392-26fe-4e12-94b0-a5c0ac6a25f0",
-            "session_id": "86ceec0d-72e8-499a-a4f0-40d790c60878",
+            "upstairs_id": "9f648aea-8611-4631-b25e-ff9071572761",
+            "session_id": "451ca1ea-a245-4523-9152-d69177f332aa",
             "block_size": 4096,
             "extent_size": 16384,
             "extent_count": 800,
@@ -41,26 +41,26 @@
             "downstairs": [
               {
                 "client": 0,
-                "ip": "fd00:1122:3344:129::23",
-                "port": 19000,
+                "ip": "fd00:1122:3344:102::9",
+                "port": 19053,
                 "region_ids": [
-                  "76b3116a-10ed-429e-8df9-183a827f9727"
+                  "19fe857f-656b-4c89-beb0-7bfd05b4d359"
                 ]
               },
               {
                 "client": 1,
-                "ip": "fd00:1122:3344:108::c",
-                "port": 19040,
+                "ip": "fd00:1122:3344:128::22",
+                "port": 19003,
                 "region_ids": [
-                  "4fa5c4ee-6346-46a1-b0f3-388f019b6279"
+                  "c59bf088-d077-4a82-bce2-985b42fd7c15"
                 ]
               },
               {
                 "client": 2,
-                "ip": "fd00:1122:3344:104::9",
-                "port": 19037,
+                "ip": "fd00:1122:3344:109::9",
+                "port": 19054,
                 "region_ids": [
-                  "0bb6ba8d-2fa8-4f66-9bd6-2e98f1bdb828"
+                  "cc15ec83-cec4-42a5-99ac-d5e98f42564f"
                 ]
               }
             ]
@@ -68,25 +68,35 @@
         }
       ],
       "panic": {
-        "after": "2026-10-22T23:03:05.409835109Z",
+        "after": "2026-12-03T01:25:11.310649885Z",
         "thread": "tokio-rt-vmm",
-        "location": "/home/build/.cargo/git/checkouts/crucible-0a48bd218bc2bbbc/bd62980/upstairs/src/client.rs:1161:37",
-        "message": "86ceec0d-72e8-499a-a4f0-40d790c60878 [0] 852176 read hash mismatch",
-        "upstairs_id": "3c432392-26fe-4e12-94b0-a5c0ac6a25f0",
+        "location": "/home/build/.cargo/git/checkouts/crucible-0a48bd218bc2bbbc/ab60c84/upstairs/src/client.rs:1198:37",
+        "message": "451ca1ea-a245-4523-9152-d69177f332aa [0] 355073 read hash mismatch",
+        "upstairs_id": "9f648aea-8611-4631-b25e-ff9071572761",
         "io": {
-          "session_id": "86ceec0d-72e8-499a-a4f0-40d790c60878",
+          "session_id": "451ca1ea-a245-4523-9152-d69177f332aa",
           "client": 0,
-          "job_id": 852176,
+          "job_id": 355073,
           "error": "read hash mismatch",
           "op": "Read",
-          "start_block": 14857,
+          "start_block": 6988,
           "count": 1,
           "block_size": 4096,
           "states": [
             "InProgress",
-            "InProgress",
-            "Done"
-          ]
+            "Done",
+            "InProgress"
+          ],
+          "client_states": [
+            "LiveRepair",
+            "Active",
+            "Active"
+          ],
+          "live_repair": {
+            "source": 2,
+            "extent": 47,
+            "min_id": 201037
+          }
         }
       }
     },
@@ -95,31 +105,38 @@
     ],
     "history": [
       {
-        "time": "2026-10-22T22:18:35.981788368Z",
+        "time": "2026-12-03T00:50:02.773689985Z",
+        "count": 1,
+        "until": null,
+        "event": "next_flush",
+        "flush": 9416
+      },
+      {
+        "time": "2026-12-03T00:50:02.773835869Z",
         "count": 1,
         "until": null,
         "event": "reconcile_needed",
         "extent": 0,
         "clients": [
           {
-            "generation": 9,
-            "flush": 8132,
+            "generation": 20,
+            "flush": 9415,
             "dirty": true
           },
           {
-            "generation": 9,
-            "flush": 8132,
+            "generation": 20,
+            "flush": 9415,
             "dirty": true
           },
           {
-            "generation": 9,
-            "flush": 8132,
+            "generation": 20,
+            "flush": 9415,
             "dirty": true
           }
         ]
       },
       {
-        "time": "2026-10-22T22:18:36.019554358Z",
+        "time": "2026-12-03T00:50:02.852257629Z",
         "count": 1,
         "until": null,
         "event": "transition",
@@ -128,7 +145,7 @@
         "to": "Reconcile"
       },
       {
-        "time": "2026-10-22T22:18:36.019564357Z",
+        "time": "2026-12-03T00:50:02.852286974Z",
         "count": 1,
         "until": null,
         "event": "transition",
@@ -137,7 +154,7 @@
         "to": "Reconcile"
       },
       {
-        "time": "2026-10-22T22:18:36.019574647Z",
+        "time": "2026-12-03T00:50:02.852323322Z",
         "count": 1,
         "until": null,
         "event": "transition",
@@ -146,12 +163,12 @@
         "to": "Reconcile"
       },
       {
-        "time": "2026-10-22T22:18:36.022592935Z",
+        "time": "2026-12-03T00:50:02.858539827Z",
         "count": 1,
         "until": null,
         "event": "reconcile_repair",
         "extent": 0,
-        "task_id": 1226,
+        "task_id": 2530,
         "source": 0,
         "dests": [
           1,
@@ -159,33 +176,33 @@
         ]
       },
       {
-        "time": "2026-10-22T22:18:36.022626107Z",
+        "time": "2026-12-03T00:50:02.858627010Z",
         "count": 1,
         "until": null,
         "event": "reconcile_start",
-        "id": "c772275f-53d2-46cd-a424-79fbc67cbb9f",
+        "id": "1363f6c5-3dbe-41c7-918a-66d60e4da9ea",
         "tasks": 3200
       },
       {
-        "time": "2026-10-22T22:21:17.666199294Z",
+        "time": "2026-12-03T00:56:57.374130341Z",
         "count": 1,
         "until": null,
         "event": "reconcile_repair_sent",
         "extent": 0,
-        "task_id": 1226,
+        "task_id": 2530,
         "clients": [
           1,
           2
         ]
       },
       {
-        "time": "2026-10-22T22:25:48.597512110Z",
+        "time": "2026-12-03T00:58:53.398586562Z",
         "count": 1,
         "until": null,
         "event": "reconcile_done"
       },
       {
-        "time": "2026-10-22T22:25:48.597559329Z",
+        "time": "2026-12-03T00:58:53.398623271Z",
         "count": 1,
         "until": null,
         "event": "transition",
@@ -194,7 +211,7 @@
         "to": "Active"
       },
       {
-        "time": "2026-10-22T22:25:48.597571232Z",
+        "time": "2026-12-03T00:58:53.398635304Z",
         "count": 1,
         "until": null,
         "event": "transition",
@@ -203,7 +220,7 @@
         "to": "Active"
       },
       {
-        "time": "2026-10-22T22:25:48.597581321Z",
+        "time": "2026-12-03T00:58:53.398646024Z",
         "count": 1,
         "until": null,
         "event": "transition",
@@ -212,7 +229,7 @@
         "to": "Active"
       },
       {
-        "time": "2026-10-22T22:28:20.358199941Z",
+        "time": "2026-12-03T01:17:12.188096747Z",
         "count": 1,
         "until": null,
         "event": "client_stopped",
@@ -220,40 +237,15 @@
         "reason": "Timeout"
       },
       {
-        "time": "2026-10-22T22:28:40.362138251Z",
-        "count": 20,
-        "until": "2026-10-22T22:35:00.427732730Z",
+        "time": "2026-12-03T01:17:32.191713834Z",
+        "count": 1,
+        "until": null,
         "event": "client_stopped",
         "client": 0,
         "reason": "ConnectionTimeout"
       },
       {
-        "time": "2026-10-22T22:35:10.443272702Z",
-        "count": 1,
-        "until": null,
-        "event": "transition",
-        "client": 0,
-        "from": "Offline",
-        "to": "Active"
-      },
-      {
-        "time": "2026-10-22T22:41:00.518104051Z",
-        "count": 1,
-        "until": null,
-        "event": "client_stopped",
-        "client": 0,
-        "reason": "Timeout"
-      },
-      {
-        "time": "2026-10-22T22:41:20.521827303Z",
-        "count": 8,
-        "until": "2026-10-22T22:43:40.547077563Z",
-        "event": "client_stopped",
-        "client": 0,
-        "reason": "ConnectionTimeout"
-      },
-      {
-        "time": "2026-10-22T22:43:48.141645262Z",
+        "time": "2026-12-03T01:17:32.380140649Z",
         "count": 1,
         "until": null,
         "event": "faulted",
@@ -261,73 +253,98 @@
         "reason": "too many outstanding jobs 1001"
       },
       {
-        "time": "2026-10-22T22:44:00.549469088Z",
-        "count": 9,
-        "until": "2026-10-22T22:46:40.577866491Z",
+        "time": "2026-12-03T01:17:52.196744070Z",
+        "count": 10,
+        "until": "2026-12-03T01:20:52.228051510Z",
         "event": "client_stopped",
         "client": 0,
         "reason": "ConnectionTimeout"
       },
       {
-        "time": "2026-10-22T22:46:50.581464910Z",
-        "count": 1,
-        "until": null,
+        "time": "2026-12-03T01:21:02.229755854Z",
+        "count": 2,
+        "until": "2026-12-03T01:21:12.230931394Z",
         "event": "client_stopped",
         "client": 0,
         "reason": "ConnectionFailed(Os { code: 146, kind: ConnectionRefused, message: \"Connection refused\" })"
       },
       {
-        "time": "2026-10-22T22:47:00.627120670Z",
+        "time": "2026-12-03T01:21:22.297405122Z",
+        "count": 1,
+        "until": null,
+        "event": "live_repair_versions",
+        "client": 0,
+        "extent": 0,
+        "generation": 21,
+        "flush": 9416,
+        "dirty": false
+      },
+      {
+        "time": "2026-12-03T01:21:22.297418857Z",
         "count": 1,
         "until": null,
         "event": "live_repair_ready",
         "client": 0
       },
       {
-        "time": "2026-10-22T22:47:00.627185091Z",
+        "time": "2026-12-03T01:21:22.297443153Z",
         "count": 1,
         "until": null,
         "event": "live_repair_extent",
         "extent": 0,
-        "close_id": 166204,
-        "repair_id": 166205,
-        "noop_id": 166206,
-        "reopen_id": 166207
+        "close_id": 201037,
+        "repair_id": 201038,
+        "noop_id": 201039,
+        "reopen_id": 201040
       },
       {
-        "time": "2026-10-22T22:47:00.627206392Z",
+        "time": "2026-12-03T01:21:22.297465805Z",
         "count": 1,
         "until": null,
         "event": "live_repair_start",
-        "id": "5f314278-4c80-45b0-8298-4527541ff14c",
+        "id": "d2064044-0b57-4f37-a2d0-18f978b46fd1",
         "clients": [
           0
         ],
         "source": 2
       },
       {
-        "time": "2026-10-22T22:47:01.939610684Z",
+        "time": "2026-12-03T01:21:23.877111111Z",
         "count": 1,
         "until": null,
         "event": "live_repair_not_needed",
         "extent": 0,
-        "source": 2
+        "source": 2,
+        "compared": [
+          {
+            "client": 2,
+            "generation": 21,
+            "flush": 9416,
+            "dirty": false
+          },
+          {
+            "client": 0,
+            "generation": 21,
+            "flush": 9416,
+            "dirty": false
+          }
+        ]
       },
       {
-        "time": "2026-10-22T23:03:04.533878937Z",
+        "time": "2026-12-03T01:25:08.565431772Z",
         "count": 1,
         "until": null,
         "event": "live_repair_progress",
-        "extent": 312,
+        "extent": 47,
         "extent_count": 800
       },
       {
-        "time": "2026-10-22T23:03:05.409835109Z",
+        "time": "2026-12-03T01:25:11.310649885Z",
         "count": 1,
         "until": null,
         "event": "panic",
         "client": 0,
-        "job_id": 852176,
+        "job_id": 355073,
         "error": "read hash mismatch"
       }
     ]

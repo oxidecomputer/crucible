@@ -1,6 +1,6 @@
 Files, oldest first:
-  system-illumos-propolis-server:default.log.1792707301
-  system-illumos-propolis-server:default.log
+  propolis.log.1
+  propolis.log
 
 propolis-server pid 16155, started 2026-10-22T22:11:49.515Z
   Propolis commit  3b60af5 (v0.1.0-948)

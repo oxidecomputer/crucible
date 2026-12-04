@@ -1,0 +1,253 @@
+{
+  "files": [
+    "propolis.log.1",
+    "propolis.log"
+  ],
+  "runs": [
+    {
+      "pid": 2783,
+      "started": null,
+      "first_record": "2026-12-03T00:49:58.732163375Z",
+      "propolis_version": null,
+      "propolis_commit": null,
+      "crucible_commit": "ab60c84355b9f2a8f83f3938d9395e636421a1f9",
+      "vmm_id": "8bf427c4-3d57-48b2-b4fb-0728c4f477b7",
+      "instance": {
+        "id": "beeb78d6-544d-4239-8cd6-4095a149c95e",
+        "name": "newallio-68-inst",
+        "silo_id": "7bd7623a-68ed-4636-8ecb-b59e3b068787",
+        "project_id": "759beaf2-517d-4d24-bc17-1eed69bc8801",
+        "sled_id": "db183874-65b5-4263-a1c1-ddb2737ae0e9",
+        "sled_serial": "BRM42220009",
+        "cpus": 8,
+        "memory_mb": 8192
+      },
+      "disks": [
+        {
+          "name": "newallio-68-disk",
+          "device_id": "aca4ef50-8ee2-4d65-ae90-b9ac4957369b:device",
+          "kind": "nvme",
+          "pci": "0.16.0",
+          "backend_id": "aca4ef50-8ee2-4d65-ae90-b9ac4957369b",
+          "crucible": {
+            "upstairs_id": "aca4ef50-8ee2-4d65-ae90-b9ac4957369b",
+            "session_id": "32a1516d-a9ac-4a66-b625-c93c7f6f38ee",
+            "block_size": 512,
+            "extent_size": 131072,
+            "extent_count": 240,
+            "size_bytes": 16106127360,
+            "encrypted": true,
+            "read_only": false,
+            "downstairs": [
+              {
+                "client": 0,
+                "ip": "fd00:1122:3344:10b::c",
+                "port": 19056,
+                "region_ids": [
+                  "74bbfc0c-bd6c-4e48-a5c0-2b29a7b7d4dd"
+                ]
+              },
+              {
+                "client": 1,
+                "ip": "fd00:1122:3344:105::5",
+                "port": 19062,
+                "region_ids": [
+                  "bfd7636e-7ddf-4b90-92ac-bca65f2dce95"
+                ]
+              },
+              {
+                "client": 2,
+                "ip": "fd00:1122:3344:108::8",
+                "port": 19051,
+                "region_ids": [
+                  "482b8d6d-9dd4-4546-887c-0ebbbf869b17"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "newallio-68-disk1",
+          "device_id": "f64f1b0b-a651-40c5-9722-e8af418948ca:device",
+          "kind": "nvme",
+          "pci": "0.17.0",
+          "backend_id": "f64f1b0b-a651-40c5-9722-e8af418948ca",
+          "crucible": {
+            "upstairs_id": "f64f1b0b-a651-40c5-9722-e8af418948ca",
+            "session_id": "aa9509bf-7d57-45e5-8ab1-776a507d7a9f",
+            "block_size": 4096,
+            "extent_size": 16384,
+            "extent_count": 800,
+            "size_bytes": 53687091200,
+            "encrypted": true,
+            "read_only": false,
+            "downstairs": [
+              {
+                "client": 0,
+                "ip": "fd00:1122:3344:127::26",
+                "port": 19031,
+                "region_ids": [
+                  "e8641a17-cd9c-42df-829f-fc97ea1fa0d0"
+                ]
+              },
+              {
+                "client": 1,
+                "ip": "fd00:1122:3344:106::4",
+                "port": 19039,
+                "region_ids": [
+                  "31439750-71e6-451a-9cee-359b2be92589"
+                ]
+              },
+              {
+                "client": 2,
+                "ip": "fd00:1122:3344:104::5",
+                "port": 19056,
+                "region_ids": [
+                  "070ee58c-f7c7-46b3-88ab-167c2011132d"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "newallio-68-disk2",
+          "device_id": "9f648aea-8611-4631-b25e-ff9071572761:device",
+          "kind": "nvme",
+          "pci": "0.18.0",
+          "backend_id": "9f648aea-8611-4631-b25e-ff9071572761",
+          "crucible": {
+            "upstairs_id": "9f648aea-8611-4631-b25e-ff9071572761",
+            "session_id": "451ca1ea-a245-4523-9152-d69177f332aa",
+            "block_size": 4096,
+            "extent_size": 16384,
+            "extent_count": 800,
+            "size_bytes": 53687091200,
+            "encrypted": true,
+            "read_only": false,
+            "downstairs": [
+              {
+                "client": 0,
+                "ip": "fd00:1122:3344:102::9",
+                "port": 19053,
+                "region_ids": [
+                  "19fe857f-656b-4c89-beb0-7bfd05b4d359"
+                ]
+              },
+              {
+                "client": 1,
+                "ip": "fd00:1122:3344:128::22",
+                "port": 19003,
+                "region_ids": [
+                  "c59bf088-d077-4a82-bce2-985b42fd7c15"
+                ]
+              },
+              {
+                "client": 2,
+                "ip": "fd00:1122:3344:109::9",
+                "port": 19054,
+                "region_ids": [
+                  "cc15ec83-cec4-42a5-99ac-d5e98f42564f"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "newallio-68-disk3",
+          "device_id": "e6d6e088-0d3d-4c11-b75e-92a002bfad4a:device",
+          "kind": "nvme",
+          "pci": "0.19.0",
+          "backend_id": "e6d6e088-0d3d-4c11-b75e-92a002bfad4a",
+          "crucible": {
+            "upstairs_id": "e6d6e088-0d3d-4c11-b75e-92a002bfad4a",
+            "session_id": "46dbba28-f866-4051-95d8-bf00842989b5",
+            "block_size": 4096,
+            "extent_size": 16384,
+            "extent_count": 800,
+            "size_bytes": 53687091200,
+            "encrypted": true,
+            "read_only": false,
+            "downstairs": [
+              {
+                "client": 0,
+                "ip": "fd00:1122:3344:106::5",
+                "port": 19053,
+                "region_ids": [
+                  "0a7ad32b-466f-498b-872d-5fe4541f9e49"
+                ]
+              },
+              {
+                "client": 1,
+                "ip": "fd00:1122:3344:10b::7",
+                "port": 19052,
+                "region_ids": [
+                  "9646d681-69e4-4821-81e4-f3c194c0220a"
+                ]
+              },
+              {
+                "client": 2,
+                "ip": "fd00:1122:3344:102::b",
+                "port": 19045,
+                "region_ids": [
+                  "3fa0fe58-18fe-4aad-b1b4-74cddd8cb09c"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": null,
+          "device_id": "cloud-init-dev",
+          "kind": "virtio",
+          "pci": "0.24.0",
+          "backend_id": "cloud-init-backend",
+          "crucible": null
+        }
+      ],
+      "panic": {
+        "after": "2026-12-03T01:25:11.310649885Z",
+        "thread": "tokio-rt-vmm",
+        "location": "/home/build/.cargo/git/checkouts/crucible-0a48bd218bc2bbbc/ab60c84/upstairs/src/client.rs:1198:37",
+        "message": "451ca1ea-a245-4523-9152-d69177f332aa [0] 355073 read hash mismatch",
+        "upstairs_id": "9f648aea-8611-4631-b25e-ff9071572761",
+        "io": {
+          "session_id": "451ca1ea-a245-4523-9152-d69177f332aa",
+          "client": 0,
+          "job_id": 355073,
+          "error": "read hash mismatch",
+          "op": "Read",
+          "start_block": 6988,
+          "count": 1,
+          "block_size": 4096,
+          "states": [
+            "InProgress",
+            "Done",
+            "InProgress"
+          ],
+          "client_states": [
+            "LiveRepair",
+            "Active",
+            "Active"
+          ],
+          "live_repair": {
+            "source": 2,
+            "extent": 47,
+            "min_id": 201037
+          }
+        }
+      }
+    },
+    {
+      "pid": 22658,
+      "started": null,
+      "first_record": "2026-12-03T01:25:14.262944604Z",
+      "propolis_version": null,
+      "propolis_commit": null,
+      "crucible_commit": null,
+      "vmm_id": "8bf427c4-3d57-48b2-b4fb-0728c4f477b7",
+      "instance": null,
+      "disks": [],
+      "panic": null
+    }
+  ]
+}

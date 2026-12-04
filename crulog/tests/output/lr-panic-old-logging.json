@@ -1,7 +1,7 @@
 {
   "files": [
-    "system-illumos-propolis-server:default.log.1792707301",
-    "system-illumos-propolis-server:default.log"
+    "propolis.log.1",
+    "propolis.log"
   ],
   "runs": [
     {

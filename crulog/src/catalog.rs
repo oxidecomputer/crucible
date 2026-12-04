@@ -42,6 +42,7 @@ pub enum Id {
     Panic,
     PanicIoError,
     PanicIo,
+    PanicContext,
     ReconcileNeeded,
     ExtentMetadata,
     ReconcileStart,
@@ -50,15 +51,18 @@ pub enum Id {
     ClientIds,
     ReconcileSend,
     ReconcileDone,
+    NextFlush,
     Transition,
     ClientStopped,
     TooManyOutstanding,
     FaultSkip,
+    LiveRepairVersions,
     LiveRepairReady,
     LiveRepairStart,
     LiveRepairExtent,
     LiveRepairNotNeeded,
     LiveRepairCopy,
+    LiveRepairCompared,
     LiveRepairEnd,
 }
 
@@ -355,6 +359,24 @@ pub static ENTRIES: &[Entry] = &[
         sample: "job: DownstairsIO { work: Read { dependencies: [], start_block: BlockIndex(14857), count: 1, block_size: 4096 }, state: ClientData([InProgress, InProgress, Done]), res: None, acked: true, replay: false,",
     },
     Entry {
+        id: Id::PanicContext,
+        input: Input::Fragment,
+        when_msg: None,
+        source: Source {
+            repo: "crucible",
+            file: Some("upstairs/src/client.rs"),
+            text: "clients: [{}] live-repair: {repair} read extents: {extents}, \
+                   the last line of a read hash mismatch panic message \
+                   (MismatchContext::describe)",
+        },
+        pattern: concat!(
+            r"(?m)^clients: \[(?<states>[^\]]*)\] live-repair: ",
+            r"(?:none|source (?<source>\d+) extent (?<extent>\d+) ",
+            r"min_id (?<min_id>\d+)) read extents: ",
+        ),
+        sample: "clients: [LiveRepair, Active, Active] live-repair: source 2 extent 47 min_id 201037 read extents: 0..=0",
+    },
+    Entry {
         id: Id::ReconcileNeeded,
         input: Input::Msg,
         when_msg: None,
@@ -472,6 +494,18 @@ pub static ENTRIES: &[Entry] = &[
         sample: r##"{"msg":"done with reconciliation","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:25:48.59751211Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155,"":"downstairs","":"downstairs","session_id":"86ceec0d-72e8-499a-a4f0-40d790c60878","component":"crucible-3c432392-26fe-4e12-94b0-a5c0ac6a25f0"}"##,
     },
     Entry {
+        id: Id::NextFlush,
+        input: Input::Msg,
+        when_msg: None,
+        source: Source {
+            repo: "crucible",
+            file: Some("upstairs/src/downstairs.rs"),
+            text: "Next flush: {}, logged when reconciliation starts",
+        },
+        pattern: r"^Next flush: (?<flush>\d+)$",
+        sample: r##"{"msg":"Next flush: 9416","v":0,"name":"propolis-server","level":30,"time":"2026-12-03T00:50:02.773689985Z","hostname":"oxz_propolis-server_8bf427c4-3d57-48b2-b4fb-0728c4f477b7","pid":2783,"":"downstairs","":"downstairs","session_id":"451ca1ea-a245-4523-9152-d69177f332aa","component":"crucible-9f648aea-8611-4631-b25e-ff9071572761"}"##,
+    },
+    Entry {
         id: Id::Transition,
         input: Input::Msg,
         when_msg: None,
@@ -523,6 +557,25 @@ pub static ENTRIES: &[Entry] = &[
         sample: r##"{"msg":"[0] client skip 1001 in process jobs because fault","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:43:48.141645262Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155,"":"downstairs","":"downstairs","session_id":"86ceec0d-72e8-499a-a4f0-40d790c60878","component":"crucible-3c432392-26fe-4e12-94b0-a5c0ac6a25f0"}"##,
     },
     Entry {
+        id: Id::LiveRepairVersions,
+        input: Input::Msg,
+        when_msg: None,
+        source: Source {
+            repo: "crucible",
+            file: Some("upstairs/src/client.rs"),
+            text: "[{cid}]LR flush_numbers[0..{n}]: {:?}, and the same for \
+                   generation and dirty, field client; logged for the \
+                   first extents when a client that will need live-repair \
+                   connects",
+        },
+        pattern: concat!(
+            r"^\[(?<client>\d+)\]LR ",
+            r"(?<what>flush_numbers|generation|dirty)",
+            r"\[0\.\.(?<n>\d+)\]: \[(?<values>[^\]]*)\]$",
+        ),
+        sample: r##"{"msg":"[2]LR flush_numbers[0..12]: [28910, 28910, 28910, 28910, 28910, 28910, 28910, 28910, 28910, 28910, 28910, 28910]","v":0,"name":"propolis-server","level":30,"time":"2026-12-03T01:21:04.124479874Z","hostname":"oxz_propolis-server_8bf427c4-3d57-48b2-b4fb-0728c4f477b7","pid":2783,"client":"2","":"downstairs","session_id":"46dbba28-f866-4051-95d8-bf00842989b5","component":"crucible-e6d6e088-0d3d-4c11-b75e-92a002bfad4a"}"##,
+    },
+    Entry {
         id: Id::LiveRepairReady,
         input: Input::Msg,
         when_msg: None,
@@ -569,10 +622,16 @@ pub static ENTRIES: &[Entry] = &[
         source: Source {
             repo: "crucible",
             file: Some("upstairs/src/downstairs.rs"),
-            text: "No repair needed for extent {}",
+            text: "No repair needed for extent {} {}, where the second {} \
+                   is what was compared; older builds log only the extent",
         },
-        pattern: r"^No repair needed for extent (?<extent>\d+)$",
-        sample: r##"{"msg":"No repair needed for extent 0","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:47:01.939610684Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155,"":"downstairs","":"downstairs","session_id":"86ceec0d-72e8-499a-a4f0-40d790c60878","component":"crucible-3c432392-26fe-4e12-94b0-a5c0ac6a25f0"}"##,
+        pattern: concat!(
+            r"^No repair needed for extent (?<extent>\d+)",
+            r"(?: (?<compared>source \[.*))?$",
+        ),
+        // This build also logged a w: field for each client, which we
+        // ignore.
+        sample: r##"{"msg":"No repair needed for extent 0 source [1] g:20 f:28910 d:false w:183851/-, [2] g:20 f:28910 d:false w:-","v":0,"name":"propolis-server","level":30,"time":"2026-12-03T01:21:05.378236025Z","hostname":"oxz_propolis-server_8bf427c4-3d57-48b2-b4fb-0728c4f477b7","pid":2783,"":"downstairs","":"downstairs","session_id":"46dbba28-f866-4051-95d8-bf00842989b5","component":"crucible-e6d6e088-0d3d-4c11-b75e-92a002bfad4a"}"##,
     },
     Entry {
         id: Id::LiveRepairCopy,
@@ -581,10 +640,30 @@ pub static ENTRIES: &[Entry] = &[
         source: Source {
             repo: "crucible",
             file: Some("upstairs/src/downstairs.rs"),
-            text: "Repair for extent {} s:{} d:{:?}",
+            text: "Repair for extent {} s:{} d:{:?} {}, where the last {} \
+                   is what was compared; older builds do not log it",
         },
-        pattern: r"^Repair for extent (?<extent>\d+) s:(?<source>\d+) d:\[(?<dests>[^\]]*)\]$",
-        sample: r##"{"msg":"Repair for extent 1 s:2 d:[ClientId(0)]","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:47:06.058130503Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155,"":"downstairs","":"downstairs","session_id":"86ceec0d-72e8-499a-a4f0-40d790c60878","component":"crucible-3c432392-26fe-4e12-94b0-a5c0ac6a25f0"}"##,
+        pattern: concat!(
+            r"^Repair for extent (?<extent>\d+) s:(?<source>\d+) ",
+            r"d:\[(?<dests>[^\]]*)\](?: (?<compared>source \[.*))?$",
+        ),
+        sample: r##"{"msg":"Repair for extent 1 s:1 d:[ClientId(2)] source [1] g:20 f:28911 d:false, [2] g:20 f:28910 d:false","v":0,"name":"propolis-server","level":30,"time":"2026-12-03T01:21:09.080051354Z","hostname":"oxz_propolis-server_8bf427c4-3d57-48b2-b4fb-0728c4f477b7","pid":2783,"":"downstairs","":"downstairs","session_id":"46dbba28-f866-4051-95d8-bf00842989b5","component":"crucible-e6d6e088-0d3d-4c11-b75e-92a002bfad4a"}"##,
+    },
+    Entry {
+        id: Id::LiveRepairCompared,
+        input: Input::Fragment,
+        when_msg: None,
+        source: Source {
+            repo: "crucible",
+            file: Some("upstairs/src/downstairs.rs"),
+            text: "[{}] g:{} f:{} d:{} for each client, the source first, \
+                   found in LiveRepairNotNeeded and LiveRepairCopy",
+        },
+        pattern: concat!(
+            r"\[(?<client>\d+)\] g:(?<generation>\d+) ",
+            r"f:(?<flush>\d+) d:(?<dirty>true|false)",
+        ),
+        sample: "source [1] g:20 f:28911 d:false, [2] g:20 f:28910 d:false",
     },
     Entry {
         id: Id::LiveRepairEnd,
@@ -889,8 +968,71 @@ mod test {
         assert_eq!(get(Id::LiveRepairExtent, "reopen_id"), "166207");
         assert_eq!(get(Id::LiveRepairNotNeeded, "extent"), "0");
         assert_eq!(get(Id::LiveRepairCopy, "extent"), "1");
-        assert_eq!(get(Id::LiveRepairCopy, "source"), "2");
-        assert_eq!(get(Id::LiveRepairCopy, "dests"), "ClientId(0)");
+        assert_eq!(get(Id::LiveRepairCopy, "source"), "1");
+        assert_eq!(get(Id::LiveRepairCopy, "dests"), "ClientId(2)");
         assert_eq!(get(Id::LiveRepairEnd, "result"), "completed successfully");
+        assert_eq!(get(Id::NextFlush, "flush"), "9416");
+
+        assert_eq!(get(Id::LiveRepairVersions, "client"), "2");
+        assert_eq!(get(Id::LiveRepairVersions, "what"), "flush_numbers");
+        assert_eq!(get(Id::LiveRepairVersions, "n"), "12");
+    }
+
+    fn compared(text: &str) -> Vec<(String, String, String, String)> {
+        captures_iter(Id::LiveRepairCompared, text)
+            .map(|c| {
+                (
+                    c["client"].to_string(),
+                    c["generation"].to_string(),
+                    c["flush"].to_string(),
+                    c["dirty"].to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn live_repair_compared() {
+        let source = ("1".into(), "20".into(), "28910".into(), "false".into());
+        let dest = ("2".into(), "20".into(), "28910".into(), "false".into());
+        assert_eq!(
+            compared(&get(Id::LiveRepairNotNeeded, "compared")),
+            [source, dest]
+        );
+        let found = compared(&get(Id::LiveRepairCopy, "compared"));
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].2, "28911");
+
+        // Older builds log only the extent and the clients.
+        let line = r##"{"msg":"No repair needed for extent 0","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:47:01.939610684Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155,"":"downstairs","":"downstairs","session_id":"86ceec0d-72e8-499a-a4f0-40d790c60878","component":"crucible-3c432392-26fe-4e12-94b0-a5c0ac6a25f0"}"##;
+        let record = Record::parse(line).unwrap();
+        let c = captures(Id::LiveRepairNotNeeded, &record).unwrap();
+        assert_eq!(&c["extent"], "0");
+        assert!(c.name("compared").is_none());
+
+        let line = r##"{"msg":"Repair for extent 1 s:2 d:[ClientId(0)]","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:47:06.058130503Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155,"":"downstairs","":"downstairs","session_id":"86ceec0d-72e8-499a-a4f0-40d790c60878","component":"crucible-3c432392-26fe-4e12-94b0-a5c0ac6a25f0"}"##;
+        let record = Record::parse(line).unwrap();
+        let c = captures(Id::LiveRepairCopy, &record).unwrap();
+        assert_eq!(&c["source"], "2");
+        assert_eq!(&c["dests"], "ClientId(0)");
+        assert!(c.name("compared").is_none());
+    }
+
+    #[test]
+    fn panic_context() {
+        assert_eq!(
+            get(Id::PanicContext, "states"),
+            "LiveRepair, Active, Active"
+        );
+        assert_eq!(get(Id::PanicContext, "source"), "2");
+        assert_eq!(get(Id::PanicContext, "extent"), "47");
+        assert_eq!(get(Id::PanicContext, "min_id"), "201037");
+
+        let text = "job: DownstairsIO { ... }\n\
+            clients: [Active, Active, Active] live-repair: none \
+            read extents: 3..=3\n";
+        let c = captures_text(Id::PanicContext, text).unwrap();
+        assert_eq!(&c["states"], "Active, Active, Active");
+        assert!(c.name("source").is_none());
     }
 }

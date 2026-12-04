@@ -47,12 +47,26 @@ fn check_panic(name: &str) {
     );
 }
 
+// A build from before the logging added for crucible#1987.
 #[test]
-fn brm42220009() {
-    check("BRM42220009");
+fn lr_panic_old_logging() {
+    check("lr-panic-old-logging");
 }
 
 #[test]
-fn brm42220009_panic() {
-    check_panic("BRM42220009");
+fn lr_panic_old_logging_panic() {
+    check_panic("lr-panic-old-logging");
+}
+
+// A build with the logging added for crucible#1987, which logs what live
+// repair compared, what a client reported when it connected, and the
+// client and live repair state at the panic.
+#[test]
+fn lr_panic_new_logging() {
+    check("lr-panic-new-logging");
+}
+
+#[test]
+fn lr_panic_new_logging_panic() {
+    check_panic("lr-panic-new-logging");
 }

@@ -108,6 +108,23 @@ pub struct PanicIo {
     pub block_size: Option<u64>,
     /// Each client's state for the job, in client order.
     pub states: Vec<String>,
+    /// Each client's state when the upstairs panicked, in client order.
+    /// Only newer builds log this.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub client_states: Vec<String>,
+    /// The live repair running when the upstairs panicked.  Only newer
+    /// builds log this, so None may also mean we do not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_repair: Option<PanicLiveRepair>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PanicLiveRepair {
+    pub source: u32,
+    /// The extent being repaired.
+    pub extent: u64,
+    /// The lowest job ID the clients under repair consider.
+    pub min_id: u64,
 }
 
 impl PanicIo {
@@ -416,6 +433,14 @@ fn panic_io(message: &str, text: &str) -> Option<PanicIo> {
     let job_field = |name: &str| job.as_ref().map(|j| j[name].to_string());
     let job_number =
         |name: &str| job.as_ref().and_then(|j| j[name].parse::<u64>().ok());
+    let context = catalog::captures_text(Id::PanicContext, text);
+    let live_repair = context.as_ref().and_then(|c| {
+        Some(PanicLiveRepair {
+            source: c.name("source")?.as_str().parse().ok()?,
+            extent: c.name("extent")?.as_str().parse().ok()?,
+            min_id: c.name("min_id")?.as_str().parse().ok()?,
+        })
+    });
     Some(PanicIo {
         session_id: c["session_id"].to_string(),
         client: c["client"].parse().ok()?,
@@ -428,6 +453,10 @@ fn panic_io(message: &str, text: &str) -> Option<PanicIo> {
         states: job_field("states").map_or(Vec::new(), |s| {
             s.split(", ").map(str::to_string).collect()
         }),
+        client_states: context.as_ref().map_or(Vec::new(), |c| {
+            c["states"].split(", ").map(str::to_string).collect()
+        }),
+        live_repair,
     })
 }
 

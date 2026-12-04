@@ -4,7 +4,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::fmt::Write;
 
-use crate::history::{Event, PanicReport, What};
+use crate::history::{ClientExtent, Event, ExtentMetadata, PanicReport, What};
 use crate::summary::{Crucible, Disk, PanicIo, Run, Summary};
 
 pub fn text(summary: &Summary) -> String {
@@ -146,6 +146,23 @@ fn render_panic_io(out: &mut String, run: &Run, io: &PanicIo) {
             .collect();
         writeln!(out, "    Job state   {}", states.join(", ")).unwrap();
     }
+    if !io.client_states.is_empty() {
+        let states: Vec<String> = io
+            .client_states
+            .iter()
+            .enumerate()
+            .map(|(c, s)| format!("[{c}] {s}"))
+            .collect();
+        writeln!(out, "    Clients     {}", states.join(", ")).unwrap();
+        let repair = match &io.live_repair {
+            Some(r) => format!(
+                "from client {} at extent {}, min job {}",
+                r.source, r.extent, r.min_id
+            ),
+            None => "none".to_string(),
+        };
+        writeln!(out, "    Live repair {repair}").unwrap();
+    }
     // The first client to return read data has its data kept in the job,
     // and each later client's data is compared with it.
     let done: Vec<u32> = io
@@ -243,12 +260,7 @@ fn describe(what: &What) -> String {
                 .iter()
                 .enumerate()
                 .map(|(c, m)| match m {
-                    Some(m) => format!(
-                        "[{c}] gen {} flush {}{}",
-                        m.generation,
-                        m.flush,
-                        if m.dirty { " dirty" } else { "" }
-                    ),
+                    Some(m) => format!("[{c}] {}", metadata(m)),
                     None => format!("[{c}] none"),
                 })
                 .collect();
@@ -279,6 +291,17 @@ fn describe(what: &What) -> String {
             clients(to)
         ),
         What::ReconcileDone => "reconcile done".to_string(),
+        What::NextFlush { flush } => {
+            format!("reconcile: next flush number {flush}")
+        }
+        What::LiveRepairVersions {
+            client,
+            extent,
+            metadata: m,
+        } => format!(
+            "client {client} connected with extent {extent} {}",
+            metadata(m)
+        ),
         What::Transition { client, from, to } => {
             format!("client {client} {from} -> {to}")
         }
@@ -315,18 +338,28 @@ fn describe(what: &What) -> String {
             "live repair: extent {extent} started, jobs close {close_id} \
              repair {repair_id} noop {noop_id} reopen {reopen_id}"
         ),
-        What::LiveRepairNotNeeded { extent, source } => {
+        What::LiveRepairNotNeeded {
+            extent,
+            source,
+            compared: c,
+        } => {
             let source = source
                 .map_or(String::new(), |s| format!(" (source client {s})"));
-            format!("live repair: no repair needed for extent {extent}{source}")
+            format!(
+                "live repair: no repair needed for extent {extent}{source}{}",
+                compared(c)
+            )
         }
         What::LiveRepairCopy {
             extent,
             source,
             dests,
+            compared: c,
         } => format!(
-            "live repair: extent {extent} repaired from client {source} to {}",
-            clients(dests)
+            "live repair: extent {extent} repaired from client {source} to \
+             {}{}",
+            clients(dests),
+            compared(c)
         ),
         What::LiveRepairProgress {
             extent,
@@ -345,6 +378,27 @@ fn describe(what: &What) -> String {
              (the panic has no time; this is the last record before it)"
         ),
     }
+}
+
+fn metadata(m: &ExtentMetadata) -> String {
+    format!(
+        "gen {} flush {}{}",
+        m.generation,
+        m.flush,
+        if m.dirty { " dirty" } else { "" }
+    )
+}
+
+/// What live repair compared, or nothing if the build does not log it.
+fn compared(list: &[ClientExtent]) -> String {
+    if list.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = list
+        .iter()
+        .map(|c| format!("[{}] {}", c.client, metadata(&c.metadata)))
+        .collect();
+    format!(": {}", each.join(", "))
 }
 
 fn clients(list: &[u32]) -> String {

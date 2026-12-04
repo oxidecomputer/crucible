@@ -1,0 +1,60 @@
+Files, oldest first:
+  propolis.log.1
+  propolis.log
+
+propolis-server pid 2783, already running when the logs begin at 2026-12-03T00:49:58.732Z
+  Crucible commit  ab60c84355b9f2a8f83f3938d9395e636421a1f9
+  VMM ID           8bf427c4-3d57-48b2-b4fb-0728c4f477b7
+  Instance ID      beeb78d6-544d-4239-8cd6-4095a149c95e
+  Name             newallio-68-inst
+  Board            8 vCPUs, 8192 MiB
+  Silo ID          7bd7623a-68ed-4636-8ecb-b59e3b068787
+  Project ID       759beaf2-517d-4d24-bc17-1eed69bc8801
+  Sled ID          db183874-65b5-4263-a1c1-ddb2737ae0e9 (BRM42220009)
+
+  Disk newallio-68-disk2, nvme at PCI 0.18.0
+    Upstairs ID  9f648aea-8611-4631-b25e-ff9071572761
+    Session ID   451ca1ea-a245-4523-9152-d69177f332aa
+    Region       50 GiB: 800 extents x 16384 blocks x 4096 bytes, encrypted
+    Read only    false
+    Client  Downstairs                      Region ID
+    0       [fd00:1122:3344:102::9]:19053   19fe857f-656b-4c89-beb0-7bfd05b4d359
+    1       [fd00:1122:3344:128::22]:19003  c59bf088-d077-4a82-bce2-985b42fd7c15
+    2       [fd00:1122:3344:109::9]:19054   cc15ec83-cec4-42a5-99ac-d5e98f42564f
+
+  Panic in thread 'tokio-rt-vmm' after 2026-12-03T01:25:11.310Z
+    at /home/build/.cargo/git/checkouts/crucible-0a48bd218bc2bbbc/ab60c84/upstairs/src/client.rs:1198:37
+    451ca1ea-a245-4523-9152-d69177f332aa [0] 355073 read hash mismatch
+    Disk newallio-68-disk2, upstairs 9f648aea-8611-4631-b25e-ff9071572761
+    Client 0 job 355073: Read of block 6988 in extent 0
+    Job state   [0] InProgress, [1] Done, [2] InProgress
+    Clients     [0] LiveRepair, [1] Active, [2] Active
+    Live repair from client 2 at extent 47, min job 201037
+    Client 0's data did not match the data from client 1
+
+  History of extent 0 (blocks 0-16383), oldest first:
+  2026-12-03
+    00:50:02.773  reconcile: next flush number 9416
+    00:50:02.773  reconcile: extent 0 needs reconciliation: [0] gen 20 flush 9415 dirty, [1] gen 20 flush 9415 dirty, [2] gen 20 flush 9415 dirty
+    00:50:02.852  client 0 Connecting { state: WaitQuorum, mode: New } -> Reconcile
+    00:50:02.852  client 1 Connecting { state: WaitQuorum, mode: New } -> Reconcile
+    00:50:02.852  client 2 Connecting { state: WaitQuorum, mode: New } -> Reconcile
+    00:50:02.858  reconcile: task 2530 will repair extent 0 from client 0 to clients 1, 2
+    00:50:02.858  reconcile 1363f6c5-3dbe-41c7-918a-66d60e4da9ea started with 3200 tasks
+    00:56:57.374  reconcile: task 2530 (extent 0) sent to clients 1, 2
+    00:58:53.398  reconcile done
+    00:58:53.398  client 0 Reconcile -> Active
+    00:58:53.398  client 1 Reconcile -> Active
+    00:58:53.398  client 2 Reconcile -> Active
+    01:17:12.188  client 0 stopped: Timeout
+    01:17:32.191  client 0 stopped: ConnectionTimeout
+    01:17:32.380  client 0 faulted: too many outstanding jobs 1001
+    01:17:52.196  client 0 stopped: ConnectionTimeout (10 times, until 01:20:52.228)
+    01:21:02.229  client 0 stopped: ConnectionFailed(Os { code: 146, kind: ConnectionRefused, message: "Connection refused" }) (2 times, until 01:21:12.230)
+    01:21:22.297  client 0 connected with extent 0 gen 21 flush 9416
+    01:21:22.297  client 0 ready for live repair
+    01:21:22.297  live repair: extent 0 started, jobs close 201037 repair 201038 noop 201039 reopen 201040
+    01:21:22.297  live repair d2064044-0b57-4f37-a2d0-18f978b46fd1 started, repairing client 0 from client 2
+    01:21:23.877  live repair: no repair needed for extent 0 (source client 2): [2] gen 21 flush 9416, [0] gen 21 flush 9416
+    01:25:08.565  live repair: last started extent 47 of 800
+    01:25:11.310  panic: client 0 job 355073 read hash mismatch (the panic has no time; this is the last record before it)

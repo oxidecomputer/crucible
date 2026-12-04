@@ -57,6 +57,11 @@ pub enum What {
         clients: Vec<u32>,
     },
     ReconcileDone,
+    /// The flush number the upstairs will use next.  Newer builds log
+    /// this when reconciliation starts.
+    NextFlush {
+        flush: u64,
+    },
     Transition {
         client: u32,
         from: String,
@@ -69,6 +74,14 @@ pub enum What {
     Faulted {
         client: u32,
         reason: Option<String>,
+    },
+    /// What a client that will need live repair reported for the extent
+    /// when it connected.  Newer builds log this.
+    LiveRepairVersions {
+        client: u32,
+        extent: u64,
+        #[serde(flatten)]
+        metadata: ExtentMetadata,
     },
     LiveRepairReady {
         client: u32,
@@ -87,15 +100,20 @@ pub enum What {
         noop_id: u64,
         reopen_id: u64,
     },
-    /// The source is taken from the live repair, as for LiveRepairStart.
+    /// Older builds do not log the source or what was compared, so the
+    /// source is taken from the live repair, as for LiveRepairStart.
     LiveRepairNotNeeded {
         extent: u64,
         source: Option<u32>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        compared: Vec<ClientExtent>,
     },
     LiveRepairCopy {
         extent: u64,
         source: u32,
         dests: Vec<u32>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        compared: Vec<ClientExtent>,
     },
     /// The last extent a live repair still running at the panic started.
     LiveRepairProgress {
@@ -117,6 +135,14 @@ pub struct ExtentMetadata {
     pub generation: u64,
     pub flush: u64,
     pub dirty: bool,
+}
+
+/// One client's metadata for an extent, as live repair compared it.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ClientExtent {
+    pub client: u32,
+    #[serde(flatten)]
+    pub metadata: ExtentMetadata,
 }
 
 /// Find each crucible panic in the logs and trace its extents back.
@@ -190,6 +216,9 @@ struct History {
     ready: Vec<u32>,
     /// The extent the running live repair last started, and when.
     progress: Option<(DateTime<Utc>, u64)>,
+    /// LiveRepairVersions lines seen for each client, until we have all
+    /// three: flush numbers, generations, and dirty bits.
+    versions: Vec<(u32, [Option<Vec<String>>; 3])>,
 }
 
 impl History {
@@ -203,6 +232,7 @@ impl History {
             faulted: Vec::new(),
             ready: Vec::new(),
             progress: None,
+            versions: Vec::new(),
         }
     }
 
@@ -308,6 +338,14 @@ impl History {
             }
         } else if catalog::captures(Id::ReconcileDone, record).is_some() {
             self.push(time, What::ReconcileDone);
+        } else if let Some(c) = catalog::captures(Id::NextFlush, record) {
+            if let Some(flush) = number(&c, "flush") {
+                self.push(time, What::NextFlush { flush });
+            }
+        } else if let Some(c) =
+            catalog::captures(Id::LiveRepairVersions, record)
+        {
+            self.versions(time, &c);
         } else if let Some(c) = catalog::captures(Id::Transition, record) {
             let Some(client) = client else {
                 return;
@@ -385,9 +423,18 @@ impl History {
         } else if let Some(c) =
             catalog::captures(Id::LiveRepairNotNeeded, record)
         {
+            let compared = compared(&c);
+            if let Some(first) = compared.first() {
+                self.set_live_repair_source(first.client);
+            }
             if let Some(extent) = self.ours(&c, "extent") {
                 let source = self.live_repair_source();
-                self.push(time, What::LiveRepairNotNeeded { extent, source });
+                let what = What::LiveRepairNotNeeded {
+                    extent,
+                    source,
+                    compared,
+                };
+                self.push(time, what);
             }
         } else if let Some(c) = catalog::captures(Id::LiveRepairCopy, record) {
             let Some(source) = number(&c, "source") else {
@@ -400,6 +447,7 @@ impl History {
                     extent,
                     source,
                     dests: client_ids(&c["dests"]),
+                    compared: compared(&c),
                 };
                 self.push(time, what);
             }
@@ -408,6 +456,59 @@ impl History {
             let what = What::LiveRepairEnd {
                 result: c["result"].to_string(),
             };
+            self.push(time, what);
+        }
+    }
+
+    /// Gather a client's LiveRepairVersions lines, and once we have all
+    /// three, add an event for each of our extents they cover.
+    fn versions(&mut self, time: DateTime<Utc>, c: &Captures) {
+        let Some(client) = number(c, "client") else {
+            return;
+        };
+        let client = client as u32;
+        let which = match &c["what"] {
+            "flush_numbers" => 0,
+            "generation" => 1,
+            _ => 2,
+        };
+        let values = c["values"].split(", ").map(str::to_string).collect();
+        let i = match self.versions.iter().position(|(v, _)| *v == client) {
+            Some(i) => i,
+            None => {
+                self.versions.push((client, Default::default()));
+                self.versions.len() - 1
+            }
+        };
+        self.versions[i].1[which] = Some(values);
+        let [Some(flush), Some(generation), Some(dirty)] = &self.versions[i].1
+        else {
+            return;
+        };
+        let mut found = Vec::new();
+        for &extent in &self.extents {
+            let e = extent as usize;
+            let (Some(f), Some(g), Some(d)) =
+                (flush.get(e), generation.get(e), dirty.get(e))
+            else {
+                continue;
+            };
+            let (Ok(flush), Ok(generation)) = (f.parse(), g.parse()) else {
+                continue;
+            };
+            let metadata = ExtentMetadata {
+                generation,
+                flush,
+                dirty: d == "true",
+            };
+            found.push(What::LiveRepairVersions {
+                client,
+                extent,
+                metadata,
+            });
+        }
+        self.versions.remove(i);
+        for what in found {
             self.push(time, what);
         }
     }
@@ -482,6 +583,21 @@ fn number(c: &Captures, name: &str) -> Option<u64> {
 fn client_ids(text: &str) -> Vec<u32> {
     catalog::captures_iter(Id::ClientIds, text)
         .filter_map(|c| c["client"].parse().ok())
+        .collect()
+}
+
+/// What live repair compared, if this build logs it.
+fn compared(c: &Captures) -> Vec<ClientExtent> {
+    let Some(text) = c.name("compared") else {
+        return Vec::new();
+    };
+    catalog::captures_iter(Id::LiveRepairCompared, text.as_str())
+        .filter_map(|m| {
+            Some(ClientExtent {
+                client: number(&m, "client")? as u32,
+                metadata: extent_metadata(&m)?,
+            })
+        })
         .collect()
 }
 
