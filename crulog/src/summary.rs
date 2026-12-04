@@ -47,6 +47,10 @@ pub struct Instance {
 pub struct Disk {
     /// The disk's serial number, which is the disk name.
     pub name: Option<String>,
+    /// The disk name filled the whole serial number, so it may have been
+    /// cut off to fit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub name_truncated: bool,
     pub device_id: Option<String>,
     pub kind: Option<String>,
     /// bus.device.function
@@ -55,6 +59,18 @@ pub struct Disk {
     pub crucible: Option<Crucible>,
     #[serde(skip)]
     pci_order: Option<(u32, u32, u32)>,
+}
+
+impl Disk {
+    /// The disk name, ending in "…" if it may have been cut off.
+    pub fn display_name(&self) -> Option<String> {
+        let name = self.name.as_ref()?;
+        Some(if self.name_truncated {
+            format!("{name}…")
+        } else {
+            name.clone()
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -466,8 +482,10 @@ fn storage_device(c: &Captures, record: &Record) -> Disk {
             (Ok(b), Ok(d), Ok(f)) => Some((b, d, f)),
             _ => None,
         };
+    let serial = c.name("serial").map(|m| serial_name(m.as_str()));
     Disk {
-        name: c.name("serial").map(|m| serial_name(m.as_str())),
+        name: serial.as_ref().map(|(name, _)| name.clone()),
+        name_truncated: serial.is_some_and(|(_, truncated)| truncated),
         device_id: record.field("device_id").map(str::to_string),
         kind: Some(c["kind"].to_lowercase()),
         pci: pci_order.map(|(b, d, f)| format!("{b}.{d}.{f}")),
@@ -480,17 +498,46 @@ fn storage_device(c: &Captures, record: &Record) -> Disk {
     }
 }
 
+/// Length of an NVMe serial number in bytes.
+const NVME_SERIAL_LEN: usize = 20;
+
 /// Decode a serial number logged as a list of bytes, NUL padded.
-fn serial_name(bytes: &str) -> String {
+///
+/// Also return true if the name fills the whole serial number.  A disk name
+/// longer than the serial number is cut off to fit, and a name that is
+/// exactly that long looks the same, so we can't tell which it was.
+fn serial_name(bytes: &str) -> (String, bool) {
     let bytes: Vec<u8> = bytes
         .split(',')
         .filter_map(|b| b.trim().parse().ok())
-        .take_while(|&b| b != 0)
         .collect();
-    String::from_utf8_lossy(&bytes).into_owned()
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let truncated = len >= NVME_SERIAL_LEN;
+    (
+        String::from_utf8_lossy(&bytes[..len]).into_owned(),
+        truncated,
+    )
 }
 
 fn target(c: &Captures) -> (String, u16) {
     let ip = c.name("ip6").or(c.name("ip4")).map_or("", |m| m.as_str());
     (ip.to_string(), c["port"].parse().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn serial_names() {
+        // "newallio-11-disk1", NUL padded.
+        let short = "110, 101, 119, 97, 108, 108, 105, 111, 45, 49, 49, 45, \
+                     100, 105, 115, 107, 49, 0, 0, 0";
+        assert_eq!(serial_name(short), ("newallio-11-disk1".into(), false));
+
+        // A longer name, cut off to the 20 bytes of the serial number.
+        let full = "110, 105, 103, 104, 116, 108, 121, 100, 101, 98, 117, \
+                    103, 45, 98, 116, 114, 105, 117, 109, 45";
+        assert_eq!(serial_name(full), ("nightlydebug-btrium-".into(), true));
+    }
 }

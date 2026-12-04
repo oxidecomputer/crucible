@@ -2,7 +2,8 @@ Files, oldest first:
   propolis.log.1
   propolis.log
 
-propolis-server pid 2783, already running when the logs begin at 2026-12-03T00:49:58.732Z
+propolis-server pid 2783, started 2026-12-03T00:49:58.732Z
+  Propolis commit  926606e (v0.1.0-963)
   Crucible commit  ab60c84355b9f2a8f83f3938d9395e636421a1f9
   VMM ID           8bf427c4-3d57-48b2-b4fb-0728c4f477b7
   Instance ID      beeb78d6-544d-4239-8cd6-4095a149c95e
@@ -65,5 +66,7 @@ propolis-server pid 2783, already running when the logs begin at 2026-12-03T00:4
     Live repair from client 2 at extent 47, min job 201037
     Client 0's data did not match the data from client 1
 
-propolis-server pid 22658, already running when the logs begin at 2026-12-03T01:25:14.262Z
+propolis-server pid 22658, started 2026-12-03T01:25:14.262Z
+  Propolis commit  926606e (v0.1.0-963)
   VMM ID           8bf427c4-3d57-48b2-b4fb-0728c4f477b7
+  No VM was initialized by this process.

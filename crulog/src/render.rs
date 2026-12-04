@@ -102,8 +102,8 @@ fn render_run(out: &mut String, run: &Run) {
                 .disks
                 .iter()
                 .find(|d| d.backend_id.as_ref() == Some(id))
-                .and_then(|d| d.name.as_deref())
-                .unwrap_or("?");
+                .and_then(Disk::display_name)
+                .unwrap_or("?".to_string());
             writeln!(out, "    Disk {name}, upstairs {id}").unwrap();
         }
         if let Some(io) = &p.io {
@@ -419,11 +419,10 @@ fn extents(range: std::ops::RangeInclusive<u64>) -> String {
 
 fn render_disk(out: &mut String, disk: &Disk) {
     let name = disk
-        .name
-        .as_deref()
-        .or(disk.device_id.as_deref())
-        .or(disk.backend_id.as_deref())
-        .unwrap_or("?");
+        .display_name()
+        .or(disk.device_id.clone())
+        .or(disk.backend_id.clone())
+        .unwrap_or("?".to_string());
     let mut header = format!("  Disk {name}");
     if let Some(kind) = &disk.kind {
         write!(header, ", {kind}").unwrap();

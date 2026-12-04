@@ -114,10 +114,17 @@ pub static ENTRIES: &[Entry] = &[
             repo: "propolis",
             file: None,
             text: "Running {version} ({commit}) {branch}, \
-                   bhyve API {v}, viona API {v}",
+                   bhyve API {v}, viona API {v}, \
+                   propolis-server API {v}; older builds stop after \
+                   the viona API",
         },
-        pattern: r"^Running (?<version>\S+) \((?<commit>[0-9a-f]+)\) [^,]*, bhyve API v\d+, viona API v\d+$",
-        sample: r##"{"msg":"Running v0.1.0-948 (3b60af5) master, bhyve API v18, viona API v7","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:11:49.515744806Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155}"##,
+        // Anything after the viona API is allowed, so a later addition to
+        // the line doesn't hide the start of a run.
+        pattern: concat!(
+            r"^Running (?<version>\S+) \((?<commit>[0-9a-f]+)\) [^,]*, ",
+            r"bhyve API v\d+, viona API v\d+(?:, .*)?$",
+        ),
+        sample: r##"{"msg":"Running v0.1.0-963 (926606e) master, bhyve API v20, viona API v7, propolis-server API v1.0.0-v8.0.0","v":0,"name":"propolis-server","level":30,"time":"2026-12-03T19:31:36.950596538Z","hostname":"oxz_propolis-server_9f17bea5-a69e-46a5-9406-3679a6e7edba","pid":26054}"##,
     },
     Entry {
         id: Id::ZoneName,
@@ -781,8 +788,8 @@ mod test {
 
     #[test]
     fn propolis_samples() {
-        assert_eq!(get(Id::PropolisVersion, "version"), "v0.1.0-948");
-        assert_eq!(get(Id::PropolisVersion, "commit"), "3b60af5");
+        assert_eq!(get(Id::PropolisVersion, "version"), "v0.1.0-963");
+        assert_eq!(get(Id::PropolisVersion, "commit"), "926606e");
         assert_eq!(
             get(Id::ZoneName, "vmm_id"),
             "5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6"
@@ -809,6 +816,16 @@ mod test {
             get(Id::CrucibleComponent, "upstairs_id"),
             "3c432392-26fe-4e12-94b0-a5c0ac6a25f0"
         );
+    }
+
+    #[test]
+    fn propolis_version_older() {
+        // Older builds don't log the propolis-server API.
+        let line = r##"{"msg":"Running v0.1.0-948 (3b60af5) master, bhyve API v18, viona API v7","v":0,"name":"propolis-server","level":30,"time":"2026-10-22T22:11:49.515744806Z","hostname":"oxz_propolis-server_5a1cb26d-2b0b-4162-8ffb-3be5bcc4bab6","pid":16155}"##;
+        let record = Record::parse(line).unwrap();
+        let c = captures(Id::PropolisVersion, &record).unwrap();
+        assert_eq!(&c["version"], "v0.1.0-948");
+        assert_eq!(&c["commit"], "3b60af5");
     }
 
     #[test]

@@ -6,10 +6,10 @@
   "runs": [
     {
       "pid": 2783,
-      "started": null,
+      "started": "2026-12-03T00:49:58.732163375Z",
       "first_record": "2026-12-03T00:49:58.732163375Z",
-      "propolis_version": null,
-      "propolis_commit": null,
+      "propolis_version": "v0.1.0-963",
+      "propolis_commit": "926606e",
       "crucible_commit": "ab60c84355b9f2a8f83f3938d9395e636421a1f9",
       "vmm_id": "8bf427c4-3d57-48b2-b4fb-0728c4f477b7",
       "instance": {
@@ -239,10 +239,10 @@
     },
     {
       "pid": 22658,
-      "started": null,
+      "started": "2026-12-03T01:25:14.262944604Z",
       "first_record": "2026-12-03T01:25:14.262944604Z",
-      "propolis_version": null,
-      "propolis_commit": null,
+      "propolis_version": "v0.1.0-963",
+      "propolis_commit": "926606e",
       "crucible_commit": null,
       "vmm_id": "8bf427c4-3d57-48b2-b4fb-0728c4f477b7",
       "instance": null,
