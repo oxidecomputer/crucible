@@ -97,14 +97,16 @@ fn render_run(out: &mut String, run: &Run) {
         .unwrap();
         writeln!(out, "    at {}", p.location).unwrap();
         writeln!(out, "    {}", p.message).unwrap();
-        if let Some(id) = &p.upstairs_id {
-            let name = run
-                .disks
-                .iter()
-                .find(|d| d.backend_id.as_ref() == Some(id))
-                .and_then(Disk::display_name)
-                .unwrap_or("?".to_string());
-            writeln!(out, "    Disk {name}, upstairs {id}").unwrap();
+        if let Some((disk, cru)) = run.panic_upstairs() {
+            let name = disk.display_name().unwrap_or("?".to_string());
+            let which = match &cru.upstairs_id {
+                Some(id) if cru.upstairs_id == disk.backend_id => {
+                    format!("upstairs {id}")
+                }
+                Some(id) => format!("read-only parent upstairs {id}"),
+                None => "unidentified upstairs".to_string(),
+            };
+            writeln!(out, "    Disk {name}, {which}").unwrap();
         }
         if let Some(io) = &p.io {
             render_panic_io(out, run, io);
@@ -122,11 +124,8 @@ fn render_panic_io(out: &mut String, run: &Run, io: &PanicIo) {
         _ => "unknown blocks".to_string(),
     };
     let extent_size = run
-        .disks
-        .iter()
-        .filter_map(|d| d.crucible.as_ref())
-        .find(|c| c.session_id.as_ref() == Some(&io.session_id))
-        .and_then(|c| c.extent_size);
+        .upstairs(&io.session_id)
+        .and_then(|(_, c)| c.extent_size);
     let extents = match extent_size.and_then(|size| io.extents(size)) {
         Some(range) => format!(" in {}", extents(range)),
         None => String::new(),
@@ -204,10 +203,8 @@ pub fn panic_report(reports: &[PanicReport]) -> String {
         }
         let blocks = report
             .run
-            .disks
-            .first()
-            .and_then(|d| d.crucible.as_ref())
-            .and_then(|c| c.extent_size)
+            .panic_upstairs()
+            .and_then(|(_, c)| c.extent_size)
             .map(|size| {
                 let first = report.extents[0] * size;
                 let last =
@@ -432,20 +429,39 @@ fn render_disk(out: &mut String, disk: &Disk) {
     }
     writeln!(out, "{header}").unwrap();
 
-    match &disk.crucible {
-        Some(cru) => render_crucible(out, cru),
-        None => writeln!(
+    if let Some(cru) = &disk.crucible {
+        render_crucible(out, cru, "    ");
+    } else if disk.upstairs().next().is_none() {
+        writeln!(
             out,
             "    Backend      {} (not Crucible)",
             or_unknown(&disk.backend_id)
         )
-        .unwrap(),
+        .unwrap();
+    }
+    for cru in &disk.read_only_parents {
+        writeln!(out, "    Read-only parent").unwrap();
+        render_crucible(out, cru, "      ");
+    }
+    if !disk.unidentified.is_empty() {
+        writeln!(
+            out,
+            "    The logs begin after these upstairs started, so we can't \
+             tell which is the\n    disk's and which are read-only parents."
+        )
+        .unwrap();
+    }
+    for cru in &disk.unidentified {
+        writeln!(out, "    Upstairs").unwrap();
+        render_crucible(out, cru, "      ");
     }
 }
 
-fn render_crucible(out: &mut String, cru: &Crucible) {
-    writeln!(out, "    Upstairs ID  {}", cru.upstairs_id).unwrap();
-    writeln!(out, "    Session ID   {}", or_unknown(&cru.session_id)).unwrap();
+fn render_crucible(out: &mut String, cru: &Crucible, indent: &str) {
+    writeln!(out, "{indent}Upstairs ID  {}", or_unknown(&cru.upstairs_id))
+        .unwrap();
+    writeln!(out, "{indent}Session ID   {}", or_unknown(&cru.session_id))
+        .unwrap();
     if let (Some(size), Some(b), Some(s), Some(n)) = (
         cru.size_bytes,
         cru.block_size,
@@ -459,14 +475,14 @@ fn render_crucible(out: &mut String, cru: &Crucible) {
         };
         writeln!(
             out,
-            "    Region       {}: {n} extents x {s} blocks x {b} bytes\
+            "{indent}Region       {}: {n} extents x {s} blocks x {b} bytes\
              {encrypted}",
             bytes(size)
         )
         .unwrap();
     }
     if let Some(ro) = cru.read_only {
-        writeln!(out, "    Read only    {ro}").unwrap();
+        writeln!(out, "{indent}Read only    {ro}").unwrap();
     }
 
     let targets: Vec<String> = cru
@@ -481,7 +497,8 @@ fn render_crucible(out: &mut String, cru: &Crucible) {
         })
         .collect();
     let width = targets.iter().map(String::len).max().unwrap_or(0);
-    writeln!(out, "    Client  {:<width$}  Region ID", "Downstairs").unwrap();
+    writeln!(out, "{indent}Client  {:<width$}  Region ID", "Downstairs")
+        .unwrap();
     for (d, target) in cru.downstairs.iter().zip(&targets) {
         let client = d.client.map_or("?".to_string(), |c| c.to_string());
         let regions = if d.region_ids.is_empty() {
@@ -489,7 +506,8 @@ fn render_crucible(out: &mut String, cru: &Crucible) {
         } else {
             d.region_ids.join(", ")
         };
-        writeln!(out, "    {client:<6}  {target:<width$}  {regions}").unwrap();
+        writeln!(out, "{indent}{client:<6}  {target:<width$}  {regions}")
+            .unwrap();
     }
 }
 

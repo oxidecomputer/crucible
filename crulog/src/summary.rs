@@ -31,6 +31,22 @@ pub struct Run {
     pub panic: Option<Panic>,
 }
 
+impl Run {
+    /// Find the upstairs with this session ID, and the disk it serves.
+    pub fn upstairs(&self, session_id: &str) -> Option<(&Disk, &Crucible)> {
+        self.disks.iter().find_map(|d| {
+            d.upstairs()
+                .find(|c| c.session_id.as_deref() == Some(session_id))
+                .map(|c| (d, c))
+        })
+    }
+
+    /// Find the upstairs that panicked, and the disk it serves.
+    pub fn panic_upstairs(&self) -> Option<(&Disk, &Crucible)> {
+        self.upstairs(self.panic.as_ref()?.session_id.as_ref()?)
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Instance {
     pub id: Option<String>,
@@ -56,12 +72,29 @@ pub struct Disk {
     /// bus.device.function
     pub pci: Option<String>,
     pub backend_id: Option<String>,
+    /// The disk's own crucible upstairs.
     pub crucible: Option<Crucible>,
+    /// The upstairs of the disk's read-only parents, in the order they
+    /// started, which puts the nearest parent first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read_only_parents: Vec<Crucible>,
+    /// Upstairs that logged for this disk, when the logs begin after they
+    /// started and we can't tell the disk's own from a read-only parent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unidentified: Vec<Crucible>,
     #[serde(skip)]
     pci_order: Option<(u32, u32, u32)>,
 }
 
 impl Disk {
+    /// Every crucible upstairs that logged for this disk.
+    pub fn upstairs(&self) -> impl Iterator<Item = &Crucible> {
+        self.crucible
+            .iter()
+            .chain(&self.read_only_parents)
+            .chain(&self.unidentified)
+    }
+
     /// The disk name, ending in "…" if it may have been cut off.
     pub fn display_name(&self) -> Option<String> {
         let name = self.name.as_ref()?;
@@ -75,7 +108,9 @@ impl Disk {
 
 #[derive(Debug, Serialize)]
 pub struct Crucible {
-    pub upstairs_id: String,
+    /// None when the logs begin after this upstairs started, and we can't
+    /// tell which upstairs it is.
+    pub upstairs_id: Option<String>,
     pub session_id: Option<String>,
     pub block_size: Option<u64>,
     /// Blocks per extent.
@@ -85,6 +120,28 @@ pub struct Crucible {
     pub encrypted: Option<bool>,
     pub read_only: Option<bool>,
     pub downstairs: Vec<Downstairs>,
+    /// The upstairs ID in the component field of its records.  An upstairs
+    /// for a read-only parent logs under the component of the disk it is
+    /// the parent of, so this is the disk's backend ID.
+    #[serde(skip)]
+    pub(crate) component: String,
+}
+
+impl Crucible {
+    fn new(component: &str) -> Crucible {
+        Crucible {
+            upstairs_id: None,
+            session_id: None,
+            block_size: None,
+            extent_size: None,
+            extent_count: None,
+            size_bytes: None,
+            encrypted: None,
+            read_only: None,
+            downstairs: Vec::new(),
+            component: component.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -106,6 +163,8 @@ pub struct Panic {
     pub message: String,
     /// The crucible upstairs whose session or UUID the panic names.
     pub upstairs_id: Option<String>,
+    /// The session of that upstairs.
+    pub session_id: Option<String>,
     /// The IO a crucible upstairs panicked on, if the message names one.
     pub io: Option<PanicIo>,
 }
@@ -219,7 +278,14 @@ fn run_for(runs: &mut Vec<RunBuilder>, record: &Record) -> usize {
 struct RunBuilder {
     run: Run,
     last_time: DateTime<Utc>,
+    /// The upstairs that have logged their session ID.
     crucibles: Vec<Crucible>,
+    /// An upstairs that has logged its region definition, but not yet its
+    /// session ID, which it logs next.
+    starting: Option<Crucible>,
+    /// The components crucible upstairs logged under, which are the
+    /// backend IDs of crucible disks.
+    components: Vec<String>,
     panic_text: String,
 }
 
@@ -240,6 +306,8 @@ impl RunBuilder {
             },
             last_time: record.time,
             crucibles: Vec::new(),
+            starting: None,
+            components: Vec::new(),
             panic_text: String::new(),
         }
     }
@@ -270,7 +338,7 @@ impl RunBuilder {
         } else if catalog::captures(Id::CrucibleBackend, record).is_some()
             && let Some(id) = record.field("backend_id")
         {
-            self.crucible(id);
+            self.add_component(id);
         }
 
         // The board is in the same record as the properties.
@@ -281,20 +349,24 @@ impl RunBuilder {
         }
 
         if let Some(c) = catalog::captures(Id::CrucibleComponent, record) {
-            let upstairs_id = c["upstairs_id"].to_string();
-            self.add_crucible(&upstairs_id, record);
+            let component = c["upstairs_id"].to_string();
+            self.add_crucible(&component, record);
         }
     }
 
     /// Handle a record logged by a crucible upstairs.
-    fn add_crucible(&mut self, upstairs_id: &str, record: &Record) {
+    ///
+    /// The disk's upstairs and those of its read-only parents all log
+    /// under the disk's component, so we tell them apart by session ID.
+    fn add_crucible(&mut self, component: &str, record: &Record) {
+        self.add_component(component);
         if let Some(c) = catalog::captures(Id::CrucibleVersion, record) {
             self.run.crucible_commit = Some(c["git_sha"].to_string());
             return;
         }
 
-        let cru = self.crucible(upstairs_id);
         if let Some(c) = catalog::captures(Id::RegionDefinition, record) {
+            let mut cru = Crucible::new(component);
             cru.block_size = c["block_size"].parse().ok();
             cru.extent_size = c["extent_size"].parse().ok();
             cru.extent_count = c["extent_count"].parse().ok();
@@ -304,9 +376,29 @@ impl RunBuilder {
                     (Some(b), Some(s), Some(n)) => Some(b * s * n),
                     _ => None,
                 };
-        } else if let Some(c) = catalog::captures(Id::SessionId, record) {
+            self.starting = Some(cru);
+            return;
+        }
+
+        if let Some(c) = catalog::captures(Id::SessionId, record) {
+            let mut cru = self
+                .starting
+                .take()
+                .filter(|c| c.component == component)
+                .unwrap_or_else(|| Crucible::new(component));
+            cru.upstairs_id = Some(c["upstairs_id"].to_string());
             cru.session_id = Some(c["session_id"].to_string());
-        } else if let Some(c) = catalog::captures(Id::UpstairsOpts, record) {
+            self.crucibles.push(cru);
+            return;
+        }
+
+        // Other records an upstairs logs before its session ID tell us
+        // nothing more.
+        let Some(session_id) = record.field("session_id") else {
+            return;
+        };
+        let cru = self.crucible(component, session_id);
+        if let Some(c) = catalog::captures(Id::UpstairsOpts, record) {
             cru.read_only = c["read_only"].parse().ok();
             // The opts are logged once per upstairs, but don't repeat the
             // targets if they show up again.
@@ -355,26 +447,25 @@ impl RunBuilder {
         }
     }
 
-    /// Find or create the crucible upstairs with this UUID.
-    fn crucible(&mut self, upstairs_id: &str) -> &mut Crucible {
+    fn add_component(&mut self, component: &str) {
+        if !self.components.iter().any(|c| c == component) {
+            self.components.push(component.to_string());
+        }
+    }
+
+    /// Find the crucible upstairs with this session ID.  If the logs began
+    /// after it logged its session ID, we don't know its upstairs ID.
+    fn crucible(&mut self, component: &str, session_id: &str) -> &mut Crucible {
         let i = match self
             .crucibles
             .iter()
-            .position(|c| c.upstairs_id == upstairs_id)
+            .position(|c| c.session_id.as_deref() == Some(session_id))
         {
             Some(i) => i,
             None => {
-                self.crucibles.push(Crucible {
-                    upstairs_id: upstairs_id.to_string(),
-                    session_id: None,
-                    block_size: None,
-                    extent_size: None,
-                    extent_count: None,
-                    size_bytes: None,
-                    encrypted: None,
-                    read_only: None,
-                    downstairs: Vec::new(),
-                });
+                let mut cru = Crucible::new(component);
+                cru.session_id = Some(session_id.to_string());
+                self.crucibles.push(cru);
                 self.crucibles.len() - 1
             }
         };
@@ -388,6 +479,7 @@ impl RunBuilder {
             location: c["location"].to_string(),
             message: String::new(),
             upstairs_id: None,
+            session_id: None,
             io: None,
         });
         self.panic_text.clear();
@@ -407,38 +499,93 @@ impl RunBuilder {
         let run = &mut self.run;
 
         if let Some(panic) = &mut run.panic {
-            panic.upstairs_id = self
+            // A read-only parent's upstairs ID may also appear in a panic
+            // about the disk, so look for the session first.
+            let named = |id: &Option<String>| {
+                id.as_ref().is_some_and(|s| self.panic_text.contains(s))
+            };
+            let cru = self
                 .crucibles
                 .iter()
-                .find(|c| {
-                    self.panic_text.contains(&c.upstairs_id)
-                        || c.session_id
-                            .as_ref()
-                            .is_some_and(|s| self.panic_text.contains(s))
-                })
-                .map(|c| c.upstairs_id.clone());
+                .find(|c| named(&c.session_id))
+                .or_else(|| {
+                    self.crucibles.iter().find(|c| named(&c.upstairs_id))
+                });
+            panic.upstairs_id = cru.and_then(|c| c.upstairs_id.clone());
+            panic.session_id = cru.and_then(|c| c.session_id.clone());
             panic.io = panic_io(&panic.message, &self.panic_text);
         }
 
-        // Attach each upstairs to the disk it backs.  An upstairs with no
-        // disk (the log began after the disks were created) still gets
-        // listed as a disk of its own.
-        for cru in self.crucibles {
-            match run.disks.iter_mut().find(|d| {
-                d.backend_id.as_deref() == Some(cru.upstairs_id.as_str())
-            }) {
-                Some(disk) => disk.crucible = Some(cru),
-                None => run.disks.push(Disk {
-                    backend_id: Some(cru.upstairs_id.clone()),
-                    crucible: Some(cru),
-                    ..Default::default()
-                }),
-            }
+        // Attach the upstairs to the disk they log for.  Upstairs with no
+        // disk (the log began after the disks were created) still get
+        // listed as a disk of their own.
+        for component in self.components {
+            let (found, rest): (Vec<Crucible>, Vec<Crucible>) = self
+                .crucibles
+                .into_iter()
+                .partition(|c| c.component == component);
+            self.crucibles = rest;
+            let (crucible, read_only_parents, unidentified) =
+                sort_upstairs(&component, found);
+            let disk = match run
+                .disks
+                .iter()
+                .position(|d| d.backend_id.as_deref() == Some(&component))
+            {
+                Some(i) => &mut run.disks[i],
+                None => {
+                    run.disks.push(Disk {
+                        backend_id: Some(component),
+                        ..Default::default()
+                    });
+                    run.disks.last_mut().unwrap()
+                }
+            };
+            disk.crucible = crucible;
+            disk.read_only_parents = read_only_parents;
+            disk.unidentified = unidentified;
         }
         run.disks
             .sort_by_key(|d| (d.pci_order.is_none(), d.pci_order));
 
         self.run
+    }
+}
+
+/// Sort the upstairs that logged under a disk's component into the disk's
+/// own upstairs, those of its read-only parents, and those we can't tell
+/// apart.
+///
+/// The disk's own upstairs has the disk's backend ID as its upstairs ID.
+/// When the logs begin after the upstairs started, we only know the
+/// session IDs, so we can tell which is the disk's only if there is one.
+fn sort_upstairs(
+    component: &str,
+    mut found: Vec<Crucible>,
+) -> (Option<Crucible>, Vec<Crucible>, Vec<Crucible>) {
+    // The logs end before the disk's upstairs logged its session ID.
+    if found.is_empty() {
+        found.push(Crucible::new(component));
+    }
+
+    let own = found
+        .iter()
+        .position(|c| c.upstairs_id.as_deref() == Some(component))
+        .or_else(|| match found.as_slice() {
+            [c] if c.upstairs_id.is_none() => Some(0),
+            _ => None,
+        });
+    match own {
+        Some(i) => {
+            let mut own = found.remove(i);
+            own.upstairs_id = Some(component.to_string());
+            (Some(own), found, Vec::new())
+        }
+        None => {
+            let (parents, unidentified) =
+                found.into_iter().partition(|c| c.upstairs_id.is_some());
+            (None, parents, unidentified)
+        }
     }
 }
 
@@ -494,6 +641,8 @@ fn storage_device(c: &Captures, record: &Record) -> Disk {
             .or(c.name("backend_name"))
             .map(|m| m.as_str().to_string()),
         crucible: None,
+        read_only_parents: Vec::new(),
+        unidentified: Vec::new(),
         pci_order,
     }
 }
@@ -539,5 +688,152 @@ mod test {
         let full = "110, 105, 103, 104, 116, 108, 121, 100, 101, 98, 117, \
                     103, 45, 98, 116, 114, 105, 117, 109, 45";
         assert_eq!(serial_name(full), ("nightlydebug-btrium-".into(), true));
+    }
+
+    const DISK: &str = "11111111-1111-1111-1111-111111111111";
+    const PARENT: &str = "22222222-2222-2222-2222-222222222222";
+    const DISK_SESSION: &str = "33333333-3333-3333-3333-333333333333";
+    const PARENT_SESSION: &str = "44444444-4444-4444-4444-444444444444";
+
+    /// Build a log line for a crucible record under the disk's component.
+    fn line(
+        msg: &str,
+        session_id: Option<&str>,
+        client: Option<&str>,
+    ) -> String {
+        let mut record = serde_json::json!({
+            "msg": msg,
+            "time": "2026-10-22T22:11:50.006141908Z",
+            "pid": 16155,
+            "component": format!("crucible-{DISK}"),
+        });
+        if let Some(s) = session_id {
+            record["session_id"] = s.into();
+        }
+        if let Some(c) = client {
+            record["client"] = c.into();
+        }
+        record.to_string()
+    }
+
+    /// The lines an upstairs logs as it starts, then its region UUID from
+    /// client 0.
+    fn start(id: &str, session: &str, extents: u64, read_only: bool) -> String {
+        [
+            line(
+                &format!(
+                    "Using region definition RegionDefinition {{ \
+                     block_size: 512, extent_size: Block {{ value: 131072, \
+                     shift: 9 }}, extent_count: {extents}, uuid: \
+                     00000000-0000-0000-0000-000000000000, encrypted: true, \
+                     database_read_version: 1, database_write_version: 1 }}"
+                ),
+                None,
+                None,
+            ),
+            line(
+                &format!("Crucible {id} has session id: {session}"),
+                Some(session),
+                None,
+            ),
+            line(
+                &format!(
+                    "Upstairs opts: Upstairs UUID: {id}, Targets: \
+                     [[fd00::{extents}]:19000], lossy: false, flush_timeout: \
+                     None, key populated: true,  cert_pem populated: false,  \
+                     key_pem populated: false,  root_cert_pem populated: \
+                     false,  Control: None,  read_only: {read_only}"
+                ),
+                Some(session),
+                None,
+            ),
+            line(
+                &format!(
+                    "downstairs client at Some([fd00::{extents}]:19000) has \
+                     region UUID {session}"
+                ),
+                Some(session),
+                Some("0"),
+            ),
+        ]
+        .join("\n")
+    }
+
+    fn summarize_one(text: String) -> Run {
+        let mut summary = summarize(&[("propolis.log".to_string(), text)]);
+        assert_eq!(summary.runs.len(), 1);
+        summary.runs.remove(0)
+    }
+
+    /// Test that the upstairs of a read-only parent, which logs under the
+    /// disk's component, is listed as the disk's parent and not mixed in
+    /// with the disk's own upstairs.
+    #[test]
+    fn read_only_parent() {
+        let text = [
+            start(DISK, DISK_SESSION, 3840, false),
+            start(PARENT, PARENT_SESSION, 160, true),
+        ]
+        .join("\n");
+        let run = summarize_one(text);
+        assert_eq!(run.disks.len(), 1);
+        let disk = &run.disks[0];
+
+        let own = disk.crucible.as_ref().unwrap();
+        assert_eq!(own.upstairs_id.as_deref(), Some(DISK));
+        assert_eq!(own.session_id.as_deref(), Some(DISK_SESSION));
+        assert_eq!(own.extent_count, Some(3840));
+        assert_eq!(own.read_only, Some(false));
+        assert_eq!(own.downstairs.len(), 1);
+        assert_eq!(own.downstairs[0].region_ids, [DISK_SESSION]);
+
+        assert_eq!(disk.read_only_parents.len(), 1);
+        let parent = &disk.read_only_parents[0];
+        assert_eq!(parent.upstairs_id.as_deref(), Some(PARENT));
+        assert_eq!(parent.session_id.as_deref(), Some(PARENT_SESSION));
+        assert_eq!(parent.extent_count, Some(160));
+        assert_eq!(parent.read_only, Some(true));
+        assert_eq!(parent.downstairs.len(), 1);
+        assert_eq!(parent.downstairs[0].region_ids, [PARENT_SESSION]);
+        assert!(disk.unidentified.is_empty());
+    }
+
+    /// Test that when the logs begin after the upstairs started, a disk
+    /// with one upstairs session takes it as its own, and a disk with more
+    /// than one says it can't tell which is which.
+    #[test]
+    fn upstairs_started_before_logs() {
+        let region = |session| {
+            line(
+                "downstairs client at Some([fd00::1]:19000) has region UUID \
+                 55555555-5555-5555-5555-555555555555",
+                Some(session),
+                Some("0"),
+            )
+        };
+
+        let run = summarize_one(region(DISK_SESSION));
+        let disk = &run.disks[0];
+        let own = disk.crucible.as_ref().unwrap();
+        assert_eq!(own.upstairs_id.as_deref(), Some(DISK));
+        assert_eq!(own.session_id.as_deref(), Some(DISK_SESSION));
+        assert!(disk.read_only_parents.is_empty());
+        assert!(disk.unidentified.is_empty());
+
+        let run = summarize_one(
+            [region(DISK_SESSION), region(PARENT_SESSION)].join("\n"),
+        );
+        let disk = &run.disks[0];
+        assert!(disk.crucible.is_none());
+        assert!(disk.read_only_parents.is_empty());
+        let sessions: Vec<_> = disk
+            .unidentified
+            .iter()
+            .map(|c| (c.upstairs_id.as_deref(), c.session_id.as_deref()))
+            .collect();
+        assert_eq!(
+            sessions,
+            [(None, Some(DISK_SESSION)), (None, Some(PARENT_SESSION))]
+        );
     }
 }

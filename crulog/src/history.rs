@@ -159,34 +159,40 @@ fn report(
     names: &[String],
     mut run: Run,
 ) -> Option<PanicReport> {
-    let panic = run.panic.as_ref()?;
-    let after = panic.after;
-    let upstairs_id = panic.upstairs_id.clone();
-    let io = panic.io.as_ref();
-
-    run.disks.retain(|d| {
-        upstairs_id.is_some()
-            && d.crucible.as_ref().map(|c| &c.upstairs_id)
-                == upstairs_id.as_ref()
-    });
-    let crucible = run.disks.first().and_then(|d| d.crucible.as_ref());
-    let extents = match (io, crucible.and_then(|c| c.extent_size)) {
+    let after = run.panic.as_ref()?.after;
+    let (component, session_id, extent_size, extent_count) =
+        match run.panic_upstairs() {
+            Some((_, c)) => (
+                Some(c.component.clone()),
+                c.session_id.clone(),
+                c.extent_size,
+                c.extent_count,
+            ),
+            None => (None, None, None, None),
+        };
+    run.disks
+        .retain(|d| component.is_some() && d.backend_id == component);
+    let io = run.panic.as_ref()?.io.as_ref();
+    let extents = match (io, extent_size) {
         (Some(io), Some(size)) => {
             io.extents(size).into_iter().flatten().collect()
         }
         _ => Vec::new(),
     };
 
-    let mut history =
-        History::new(extents.clone(), crucible.and_then(|c| c.extent_count));
-    if let Some(upstairs_id) = &upstairs_id {
+    let mut history = History::new(extents.clone(), extent_count);
+    if let Some(component) = &component {
         for (_, text) in files {
             for record in text.lines().filter_map(Record::parse) {
+                // A read-only parent logs under the same component as
+                // the disk, so only its session tells them apart.
                 if record.pid == run.pid
                     && record.time >= run.first_record
                     && record.time <= after
                     && catalog::captures(Id::CrucibleComponent, &record)
-                        .is_some_and(|c| &c["upstairs_id"] == upstairs_id)
+                        .is_some_and(|c| &c["upstairs_id"] == component)
+                    && (session_id.is_none()
+                        || record.field("session_id") == session_id.as_deref())
                 {
                     history.add(&record);
                 }
