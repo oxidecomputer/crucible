@@ -17,7 +17,7 @@ use crate::{
     client::{
         ClientAction, ClientFaultReason, ClientNegotiationFailed,
         ClientRunResult, ClientStopReason, DownstairsClient, EnqueueResult,
-        NegotiationStateData, ShouldSendError,
+        MismatchContext, NegotiationStateData, ShouldSendError,
     },
     format_job_list,
     guest::GuestBlockRes,
@@ -406,6 +406,7 @@ impl Downstairs {
             generation: std::sync::atomic::AtomicU64::new(1),
             read_only: false,
             encryption_context: None,
+            message_versions: crucible_protocol::MessageVersion::supported(),
         });
         let stats = DownstairsStatOuter::default();
 
@@ -1031,7 +1032,6 @@ impl Downstairs {
          * Set the next flush ID so we have if we need to repair.
          */
         self.next_flush = max_flush;
-        info!(self.log, "Next flush: {}", max_flush);
 
         /*
          * Determine what extents don't match and what to do
@@ -1048,6 +1048,16 @@ impl Downstairs {
                 max_gen,
             );
 
+            // Reconciliation stamps every extent it repairs with max_flush,
+            // so the first flush after it must use a newer number.
+            // Otherwise, an extent written after reconciliation can flush to
+            // the same generation and flush number as a copy that missed
+            // those writes, and live-repair will skip it (issue #1987).
+            // We must update this after we have picked the flush ID for
+            // reconciliation, otherwise we don't fix the issue in #1987
+            self.next_flush = max_flush + 1;
+            info!(self.log, "Next flush: {}", self.next_flush);
+
             let reconcile = ReconcileData::new(task_list);
 
             info!(
@@ -1063,6 +1073,7 @@ impl Downstairs {
 
             true
         } else {
+            info!(self.log, "Next flush: {}", self.next_flush);
             info!(self.log, "All extents match");
             false
         }
@@ -1153,6 +1164,8 @@ impl Downstairs {
                         self.log,
                         "Forcing offline downstairs {cid} to faulted"
                     );
+                    // We are faulted, so skip any in progress jobs.
+                    self.skip_all_jobs(cid);
                     self.clients[cid].set_connection_mode_faulted();
                 }
                 _state => {
@@ -1372,6 +1385,7 @@ impl Downstairs {
                     info!(self.log, "live-repair completed successfully");
                     for c in &repair.repair_downstairs {
                         self.clients[*c].finish_repair(up_state);
+                        self.clients[*c].send_you_have_been_active();
                     }
                 }
 
@@ -1420,6 +1434,11 @@ impl Downstairs {
         let mut need_repair = Vec::new();
         debug!(self.log, "Get repair info for {} source", source);
         let good_ei = self.clients[source].repair_info.take().unwrap();
+        // What we compared, for the log
+        let mut compared = format!(
+            "source [{source}] g:{} f:{} d:{}",
+            good_ei.generation, good_ei.flush_number, good_ei.dirty
+        );
         for broken_extent in repair.iter() {
             // TODO: should this implementation be in DownstairsClient?
             debug!(self.log, "Get repair info for {} bad", broken_extent);
@@ -1433,6 +1452,10 @@ impl Downstairs {
             } else {
                 repair_ei.flush_number != good_ei.flush_number
             };
+            compared += &format!(
+                ", [{broken_extent}] g:{} f:{} d:{}",
+                repair_ei.generation, repair_ei.flush_number, repair_ei.dirty
+            );
 
             if repair {
                 need_repair.push(*broken_extent);
@@ -1446,7 +1469,10 @@ impl Downstairs {
         }
 
         if need_repair.is_empty() {
-            info!(self.log, "No repair needed for extent {}", extent);
+            info!(
+                self.log,
+                "No repair needed for extent {} {}", extent, compared
+            );
             for &cid in repair.iter() {
                 self.clients[cid].stats.extents_confirmed += 1;
             }
@@ -1456,7 +1482,11 @@ impl Downstairs {
         } else {
             info!(
                 self.log,
-                "Repair for extent {} s:{} d:{:?}", extent, source, need_repair
+                "Repair for extent {} s:{} d:{:?} {}",
+                extent,
+                source,
+                need_repair,
+                compared
             );
             for &cid in repair.iter() {
                 self.clients[cid].stats.extents_repaired += 1;
@@ -1568,15 +1598,20 @@ impl Downstairs {
         //  list of dependencies and remove jobs that we skipped or finished for
         //  that specific downstairs before we send the repair IO over the wire.
 
+        let deps = if close_deps.is_empty() {
+            String::new()
+        } else {
+            format!(" deps:{}", format_job_list(&close_deps))
+        };
         info!(
             self.log,
-            "RE:{} repair extent with ids {},{},{},{} deps:{}",
+            "RE:{} repair extent with ids {},{},{},{}{}",
             extent,
             close_id,
             repair_id,
             noop_id,
             reopen_id,
-            format_job_list(&close_deps),
+            deps,
         );
 
         let repair = self.repair.as_mut().unwrap(); // reborrow
@@ -2052,8 +2087,11 @@ impl Downstairs {
     pub(crate) fn on_reconciliation_done(&mut self, did_work: bool) {
         assert!(self.ds_active.is_empty());
 
+        // Every downstairs that took part in reconciliation has now been
+        // active.
         for c in self.clients.iter_mut() {
             c.set_active();
+            c.send_you_have_been_active();
         }
 
         if did_work {
@@ -3455,12 +3493,25 @@ impl Downstairs {
             return;
         };
 
-        self.clients[client_id].process_io_completion(
+        if let Some(msg) = self.clients[client_id].process_io_completion(
             ds_id,
             job,
             responses,
             extent_info,
-        );
+        ) {
+            // This client's read data does not match another client's.  Add
+            // the state of the other clients and of live-repair, then panic.
+            let context = MismatchContext {
+                states: ClientData::from_fn(|cid| self.clients[cid].state()),
+                repair: self
+                    .repair
+                    .as_ref()
+                    .map(|r| (r.source_downstairs, r.active_extent, r.min_id)),
+                extent_size: self.ddef.as_ref().map(|d| d.extent_size().value),
+            };
+            let work = &self.ds_active.get(&ds_id).unwrap().work;
+            panic!("{msg}\n{}", context.describe(work));
+        }
 
         // Decide what to do when we have an error from this IO.
         // Mark this downstairs as bad if this was a write or flush
@@ -4041,7 +4092,7 @@ pub(crate) mod test {
 
     use bytes::BytesMut;
     use crucible_common::{BlockIndex, BlockOffset, ExtentId};
-    use crucible_protocol::{Message, ReadBlockContext};
+    use crucible_protocol::{Message, MessageVersion, ReadBlockContext};
     use ringbuffer::RingBuffer;
 
     use std::{
@@ -5515,6 +5566,24 @@ pub(crate) mod test {
             &UpstairsState::Active,
             None
         ));
+    }
+
+    #[test]
+    fn reconciliation_done_sends_been_active() {
+        // When reconciliation is done, every downstairs that negotiated V14
+        // is told that it has been active.
+        let mut ds = Downstairs::test_default();
+        ds.clients[ClientId::new(0)].set_message_version(MessageVersion::V14);
+        ds.clients[ClientId::new(1)].set_message_version(MessageVersion::V14);
+        ds.clients[ClientId::new(2)].set_message_version(MessageVersion::V13);
+
+        ds.on_reconciliation_done(false);
+
+        for (cid, expected) in [(0, Some(true)), (1, Some(true)), (2, None)] {
+            let c = &ds.clients[ClientId::new(cid)];
+            assert_eq!(c.state(), DsState::Active);
+            assert_eq!(c.been_active(), expected, "client {cid}");
+        }
     }
 
     #[test]
@@ -7518,10 +7587,6 @@ pub(crate) mod test {
             assert_eq!(ds.clients[cid].skipped_jobs.len(), 1);
         }
     }
-
-    // verify new work can progress with one failed downstairs.
-    // two failed downstairs, what to do?  All writes will fail, all flushes
-    // will fail, so, what?
 
     // What follows is a number of tests for the repair solver code,
     // specifically the repair_or_noop() function.  This set of tests
@@ -9661,6 +9726,54 @@ pub(crate) mod test {
             [JobId(1006), JobId(1008), JobId(1012)]
         );
         assert_eq!(current_deps, &[JobId(1006), JobId(1008), JobId(1012)]);
+    }
+
+    #[test]
+    fn live_repair_start_skips_offline_client_jobs() {
+        // A client that is Offline when live-repair starts is moved to
+        // Faulted.  It can only come back through live-repair.  Jobs held
+        // for it while Offline must now be skipped.
+        let mut ds = Downstairs::repair_test_all_active();
+        let up_state = UpstairsState::Active;
+
+        // Client 2 disconnects and gets partway through reconnecting, in
+        // Offline mode (so it would come back through replay)
+        let offline = ClientId::new(2);
+        for state in [
+            NegotiationStateData::Start,
+            NegotiationStateData::WaitForPromote,
+            NegotiationStateData::WaitForRegionInfo,
+        ] {
+            ds.clients[offline].checked_state_transition(
+                &up_state,
+                DsStateData::Connecting {
+                    state,
+                    mode: ConnectionMode::Offline,
+                },
+            );
+        }
+
+        // A write while it is Offline is held for it
+        let write_id =
+            ds.submit_test_write_block(ExtentId(0), BlockOffset(1), false);
+        assert_eq!(ds.job_state(write_id, 2), IOState::InProgress);
+
+        // Client 1 is faulted and becomes ready for live-repair
+        to_live_repair_ready(&mut ds, ClientId::new(1));
+
+        let r = ds.check_live_repair_start(&up_state);
+        assert_eq!(r, LiveRepairStart::Started);
+
+        // Client 2 must now come back through live-repair, and the write
+        // held for it has been skipped
+        assert_eq!(
+            ds.clients[offline].state(),
+            DsState::Connecting {
+                state: crate::NegotiationState::WaitForRegionInfo,
+                mode: ConnectionMode::Faulted,
+            }
+        );
+        assert_eq!(ds.job_state(write_id, 2), IOState::Skipped);
     }
 
     #[test]
