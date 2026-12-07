@@ -27,6 +27,7 @@ macro_rules! uuid {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Id {
     PropolisVersion,
+    StartingServer,
     ZoneName,
     VmProperties,
     VmBoard,
@@ -125,6 +126,18 @@ pub static ENTRIES: &[Entry] = &[
             r"bhyve API v\d+, viona API v\d+(?:, .*)?$",
         ),
         sample: r##"{"msg":"Running v0.1.0-963 (926606e) master, bhyve API v20, viona API v7, propolis-server API v1.0.0-v8.0.0","v":0,"name":"propolis-server","level":30,"time":"2026-12-03T19:31:36.950596538Z","hostname":"oxz_propolis-server_9f17bea5-a69e-46a5-9406-3679a6e7edba","pid":26054}"##,
+    },
+    Entry {
+        id: Id::StartingServer,
+        input: Input::Msg,
+        when_msg: None,
+        source: Source {
+            repo: "propolis",
+            file: Some("bin/propolis-server/src/main.rs"),
+            text: "Starting server...",
+        },
+        pattern: r"^Starting server\.\.\.$",
+        sample: r##"{"msg":"Starting server...","v":0,"name":"propolis-server","level":30,"time":"2026-12-03T19:31:36.96051518Z","hostname":"oxz_propolis-server_9f17bea5-a69e-46a5-9406-3679a6e7edba","pid":26054}"##,
     },
     Entry {
         id: Id::ZoneName,

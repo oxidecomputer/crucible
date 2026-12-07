@@ -325,6 +325,11 @@ impl RunBuilder {
         if let Some(c) = catalog::captures(Id::PropolisVersion, record) {
             run.propolis_version = Some(c["version"].to_string());
             run.propolis_commit = Some(c["commit"].to_string());
+        } else if catalog::captures(Id::StartingServer, record).is_some() {
+            // The server starts once per process, just after the version
+            // line, so if we didn't recognize that line, the process still
+            // started in these logs, at its first record.
+            run.started.get_or_insert(run.first_record);
         } else if let Some(c) = catalog::captures(Id::VmProperties, record) {
             let instance = run.instance.get_or_insert_default();
             instance.id = Some(c["id"].to_string());
@@ -688,6 +693,40 @@ mod test {
         let full = "110, 105, 103, 104, 116, 108, 121, 100, 101, 98, 117, \
                     103, 45, 98, 116, 114, 105, 117, 109, 45";
         assert_eq!(serial_name(full), ("nightlydebug-btrium-".into(), true));
+    }
+
+    /// Test that "Starting server..." marks the start of a run when we
+    /// don't recognize the propolis version line before it, and that the
+    /// start is the time of that first record.
+    #[test]
+    fn starting_server() {
+        let first = "2026-12-03T19:31:36.950596538Z";
+        let record = |msg: &str, time: &str| {
+            serde_json::json!({ "msg": msg, "time": time, "pid": 26054 })
+                .to_string()
+        };
+        let starting = record("Starting server...", "2026-12-03T19:31:37Z");
+        let started = |run: &Run| run.started.map(|t| t.to_rfc3339());
+        let expected = Some("2026-12-03T19:31:36.950596538+00:00".to_string());
+
+        let version = record(
+            "Running v0.1.0-963 (926606e) master, bhyve API v20, \
+             viona API v7, propolis-server API v1.0.0-v8.0.0",
+            first,
+        );
+        let run = summarize_one([version, starting.clone()].join("\n"));
+        assert_eq!(started(&run), expected);
+        assert_eq!(run.propolis_commit.as_deref(), Some("926606e"));
+
+        // The version line in a format we don't recognize.
+        let version = record("Running v9 in some new format", first);
+        let run = summarize_one([version, starting].join("\n"));
+        assert_eq!(started(&run), expected);
+        assert_eq!(run.propolis_commit, None);
+
+        // The logs begin after the server started.
+        let run = summarize_one(record("initializing new VM", first));
+        assert_eq!(run.started, None);
     }
 
     const DISK: &str = "11111111-1111-1111-1111-111111111111";
