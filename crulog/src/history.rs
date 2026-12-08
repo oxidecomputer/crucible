@@ -159,6 +159,19 @@ fn report(
     names: &[String],
     mut run: Run,
 ) -> Option<PanicReport> {
+    // A panic we can't parse is reported as it is, with every disk and no
+    // history, since we don't know what it was about.
+    if run.panic.is_none() {
+        if run.garbled_panics.is_empty() {
+            return None;
+        }
+        return Some(PanicReport {
+            files: names.to_vec(),
+            run,
+            extents: Vec::new(),
+            history: Vec::new(),
+        });
+    }
     let after = run.panic.as_ref()?.after;
     let (component, session_id, extent_size, extent_count) =
         match run.panic_upstairs() {

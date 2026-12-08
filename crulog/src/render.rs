@@ -112,6 +112,19 @@ fn render_run(out: &mut String, run: &Run) {
             render_panic_io(out, run, io);
         }
     }
+
+    if !run.garbled_panics.is_empty() {
+        writeln!(out).unwrap();
+        writeln!(
+            out,
+            "  Possible panic, in lines we can't parse.  Check them against \
+             the log:"
+        )
+        .unwrap();
+        for line in &run.garbled_panics {
+            writeln!(out, "    {line}").unwrap();
+        }
+    }
 }
 
 fn render_panic_io(out: &mut String, run: &Run, io: &PanicIo) {

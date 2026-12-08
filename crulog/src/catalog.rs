@@ -41,6 +41,7 @@ pub enum Id {
     Target,
     RegionUuid,
     Panic,
+    PanicGarbled,
     PanicIoError,
     PanicIo,
     PanicContext,
@@ -340,6 +341,19 @@ pub static ENTRIES: &[Entry] = &[
         },
         pattern: r"^thread '(?<thread>[^']*)'(?: \(\d+\))? panicked at (?<location>.+):$",
         sample: "thread 'tokio-rt-vmm' (19) panicked at /home/build/.cargo/git/checkouts/crucible-0a48bd218bc2bbbc/bd62980/upstairs/src/client.rs:1161:37:",
+    },
+    Entry {
+        id: Id::PanicGarbled,
+        input: Input::RawLine,
+        when_msg: None,
+        source: Source {
+            repo: "rust std",
+            file: None,
+            text: "A panic line that doesn't match Panic, usually because \
+                   log records were written into the middle of it",
+        },
+        pattern: r"panicked at ",
+        sample: r##"9) panicked at /home/alan/ws/crucible/upstairs/src/client.rs:421:13{"msg":"could not claim IO permits when replaying job: NoPermits","v":0,"name":"propolis-server","level":40,"time":"2026-11-13T00:50:54.255424214Z","hostname":"oxz_propolis-server_f258a52a-3d16-490a-8621-40c567e03969","pid":1634,"client":"0","":"downstairs","session_id":"d1ce0eca-4457-4fdb-a95b-cba89ec336bd","component":"crucible-64107488-6718-4ae5-b681-2ecf9675e2bb"}"##,
     },
     Entry {
         id: Id::PanicIoError,

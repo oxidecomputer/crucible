@@ -29,6 +29,11 @@ pub struct Run {
     pub instance: Option<Instance>,
     pub disks: Vec<Disk>,
     pub panic: Option<Panic>,
+    /// Lines that mention a panic but don't parse, usually because log
+    /// records were written into the middle of the panic message.  We
+    /// keep each one whole, to be read and checked against the log.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub garbled_panics: Vec<String>,
 }
 
 impl Run {
@@ -235,6 +240,10 @@ pub fn summarize(files: &[(String, String)]) -> Summary {
                     runs[i].start_panic(&c);
                     panicking = Some(i);
                 }
+            } else if catalog::captures_text(Id::PanicGarbled, line).is_some() {
+                if let Some(i) = current {
+                    runs[i].run.garbled_panics.push(line.to_string());
+                }
             } else if let Some(i) = panicking {
                 // The message runs until the note Rust prints after it,
                 // or until SMF says the service exited.
@@ -303,6 +312,7 @@ impl RunBuilder {
                 instance: None,
                 disks: Vec::new(),
                 panic: None,
+                garbled_panics: Vec::new(),
             },
             last_time: record.time,
             crucibles: Vec::new(),
@@ -727,6 +737,32 @@ mod test {
         // The logs begin after the server started.
         let run = summarize_one(record("initializing new VM", first));
         assert_eq!(run.started, None);
+    }
+
+    /// Test that a panic line with a log record written into the middle of
+    /// it is kept whole, without trying to parse it.
+    #[test]
+    fn garbled_panic() {
+        let record = serde_json::json!({
+            "msg": "could not claim IO permits when replaying job: NoPermits",
+            "time": "2026-11-13T00:50:54.255329424Z",
+            "pid": 1634,
+        })
+        .to_string();
+        let garbled =
+            format!("9) panicked at upstairs/src/client.rs:421:13{record}");
+        let text = [
+            record.clone(),
+            format!("thread 'tokio-rt-vmm' ({record}"),
+            garbled.clone(),
+            ":".to_string(),
+            "the panic message".to_string(),
+        ]
+        .join("\n");
+
+        let run = summarize_one(text);
+        assert!(run.panic.is_none());
+        assert_eq!(run.garbled_panics, [garbled]);
     }
 
     const DISK: &str = "11111111-1111-1111-1111-111111111111";
