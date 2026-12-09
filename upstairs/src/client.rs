@@ -897,8 +897,21 @@ impl DownstairsClient {
     ) {
         self.target_addr = Some(new);
         self.stats.replaced += 1;
-        if let RegionUuid::Known(old) = self.region_uuid {
-            self.region_uuid = RegionUuid::Replacing { old };
+        match self.region_uuid {
+            RegionUuid::Unknown => {
+                // This client has not sent us a UUID, so we have nothing to
+                // compare the replacement's UUID against.
+            }
+            RegionUuid::Known(old) => {
+                // Record the old UUID so we can compare it with the new one.
+                self.region_uuid = RegionUuid::Replacing { old };
+            }
+            RegionUuid::Replacing { .. } => {
+                // We replaced this client again before the last replacement
+                // sent us its UUID.  We keep the original UUID from before
+                // the first replace, since the new replacement must also be
+                // a different region from that one.
+            }
         }
         self.halt_io_task(up_state, ClientStopReason::Replacing);
     }
