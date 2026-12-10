@@ -1,13 +1,15 @@
 // Copyright 2023 Oxide Computer Company
 use crate::{
-    ClientIOStateCount, ClientId, ConnectionMode, CrucibleDecoder,
+    ClientData, ClientIOStateCount, ClientId, ConnectionMode, CrucibleDecoder,
     CrucibleError, DownstairsIO, DsState, DsStateData, EncryptionContext,
     IOState, IOop, JobId, Message, RawReadResponse, ReconcileIO,
     ReconcileIOState, RegionDefinitionStatus, RegionMetadata, cdt,
     format_job_list, integrity_hash, io_limits::ClientIOLimits,
     live_repair::ExtentInfo, upstairs::UpstairsConfig, upstairs::UpstairsState,
 };
-use crucible_common::{NegotiationError, VerboseTimeout, x509::TLSContext};
+use crucible_common::{
+    ExtentId, NegotiationError, VerboseTimeout, x509::TLSContext,
+};
 use crucible_protocol::{
     CRUCIBLE_MESSAGE_VERSION, MessageVersion, MessageWriter, ReconciliationId,
 };
@@ -128,7 +130,7 @@ pub(crate) struct DownstairsClient {
     /// UUID for this downstairs region
     ///
     /// Unpopulated until provided by `Message::RegionInfo`
-    region_uuid: Option<Uuid>,
+    region_uuid: RegionUuid,
 
     /// The IP:Port of each of the downstairs
     ///
@@ -216,7 +218,7 @@ impl DownstairsClient {
             client_task,
             client_id,
             io_limits,
-            region_uuid: None,
+            region_uuid: RegionUuid::Unknown,
             tls_context,
             log,
             target_addr,
@@ -906,6 +908,22 @@ impl DownstairsClient {
     ) {
         self.target_addr = Some(new);
         self.stats.replaced += 1;
+        match self.region_uuid {
+            RegionUuid::Unknown => {
+                // This client has not sent us a UUID, so we have nothing to
+                // compare the replacement's UUID against.
+            }
+            RegionUuid::Known(old) => {
+                // Record the old UUID so we can compare it with the new one.
+                self.region_uuid = RegionUuid::Replacing { old };
+            }
+            RegionUuid::Replacing { .. } => {
+                // We replaced this client again before the last replacement
+                // sent us its UUID.  We keep the original UUID from before
+                // the first replace, since the new replacement must also be
+                // a different region from that one.
+            }
+        }
         self.halt_io_task(up_state, ClientStopReason::Replacing);
     }
 
@@ -1148,21 +1166,28 @@ impl DownstairsClient {
     /// If this is a read response, then the values in `responses` must
     /// _already_ be decrypted, with validated contexts stored in
     /// `responses.blocks`.
+    ///
+    /// Returns the read hash mismatch message if this client's read data does
+    /// not match the data from another client so the caller can add what it
+    /// knows about the other clients before it panics.  A mismatch on a
+    /// replayed read is only logged.
+    #[must_use]
     pub(crate) fn process_io_completion(
         &mut self,
         ds_id: JobId,
         job: &mut DownstairsIO,
         responses: Result<RawReadResponse, CrucibleError>,
         extent_info: Option<ExtentInfo>,
-    ) {
+    ) -> Option<String> {
         if job.state[self.client_id] == IOState::Skipped {
             // This job was already marked as skipped, and at that time
             // all required action was taken on it.  We can drop any more
             // processing of it here and return.
             warn!(self.log, "Dropping already skipped job {}", ds_id);
-            return;
+            return None;
         }
 
+        let mut mismatch = None;
         let new_state = match responses {
             Ok(read_data) => {
                 // Messages have already been decrypted out-of-band
@@ -1195,7 +1220,7 @@ impl DownstairsClient {
                                 if job.replay {
                                     info!(self.log, "REPLAY {msg}");
                                 } else {
-                                    panic!("{msg}");
+                                    mismatch = Some(msg);
                                 }
                             }
                         } else {
@@ -1282,6 +1307,8 @@ impl DownstairsClient {
             self.cfg.session_id,
             self.client_id,
         );
+
+        mismatch
     }
 
     /// Halts the client IO task, if not already disabled
@@ -1520,46 +1547,74 @@ impl DownstairsClient {
                  * provided when the upstairs stairs. When that happens, they
                  * can be verified here.
                  */
-                if let Some(uuid) = self.region_uuid {
-                    if uuid != region_def.uuid() {
-                        // If we are replacing the downstairs, then a new UUID
-                        // is okay.
-                        if mode == ConnectionMode::Replaced {
-                            warn!(
-                                self.log,
-                                "Replace downstairs uuid:{} with {}",
-                                uuid,
-                                region_def.uuid(),
-                            );
+                let new_uuid = region_def.uuid();
+
+                // The region UUID records whether a replace was requested
+                // since this client last sent us a UUID, if it has sent one.
+                // For a replacement, we also check that the connection mode
+                // is one a replaced client can be in.
+                match self.region_uuid {
+                    RegionUuid::Unknown => {}
+                    RegionUuid::Known(uuid) => {
+                        if uuid == new_uuid {
+                            info!(self.log, "Returning UUID:{uuid} matches");
                         } else {
-                            // We can replace a downstairs before we are active,
-                            // but it does require special handling.
-                            match up_state {
-                                UpstairsState::Initializing
-                                | UpstairsState::GoActive { .. } => {
-                                    warn!(
-                                        self.log,
-                                        "Replace {} with {} before active",
-                                        uuid,
-                                        region_def.uuid(),
-                                    );
-                                }
-                                _ => {
-                                    panic!(
-                                        "New client:{} uuid:{} does not match \
-                                         existing {} ds_state:{:?} \
-                                         up_state:{:?}",
-                                        self.client_id,
-                                        region_def.uuid(),
-                                        uuid,
-                                        self.state(),
-                                        up_state,
-                                    );
-                                }
-                            }
+                            // A different region showed up at this address
+                            // without a replace request.
+                            panic!(
+                                "New client:{} uuid:{new_uuid} does not \
+                                 match existing {uuid} ds_state:{:?} \
+                                 up_state:{:?}",
+                                self.client_id,
+                                self.state(),
+                                up_state,
+                            );
                         }
-                    } else {
-                        info!(self.log, "Returning UUID:{} matches", uuid);
+                    }
+                    RegionUuid::Replacing { old } => {
+                        if old == new_uuid {
+                            // A replacement is always a new region, so it
+                            // should never report the UUID of the region it
+                            // replaced.  We do not support replacing a
+                            // downstairs back to the region it replaced.
+                            panic!(
+                                "Replacement client:{} uuid:{new_uuid} \
+                                 matches the replaced region ds_state:{:?} \
+                                 up_state:{:?}",
+                                self.client_id,
+                                self.state(),
+                                up_state,
+                            );
+                        }
+
+                        // We called replace() on this client after it sent
+                        // us a UUID, and this is the replacement's first
+                        // RegionInfo.  A replacement can only be in
+                        // Replaced, Faulted, or New mode.  New while we are
+                        // active is only possible for a read only Upstairs.
+                        let expected_mode = match mode {
+                            ConnectionMode::Replaced
+                            | ConnectionMode::Faulted => true,
+                            ConnectionMode::New => {
+                                !matches!(up_state, UpstairsState::Active)
+                                    || self.cfg.read_only
+                            }
+                            ConnectionMode::Offline => false,
+                        };
+                        if !expected_mode {
+                            panic!(
+                                "Replacement client:{} uuid:{new_uuid} in \
+                                 unexpected mode ds_state:{:?} \
+                                 up_state:{:?}",
+                                self.client_id,
+                                self.state(),
+                                up_state,
+                            );
+                        }
+                        warn!(
+                            self.log,
+                            "Replace downstairs uuid:{old} with {new_uuid}",
+                        );
                     }
                 }
 
@@ -1570,7 +1625,7 @@ impl DownstairsClient {
                  * good, so the insert is unnecessary, but will result in the
                  * same UUID.
                  */
-                self.region_uuid = Some(region_def.uuid());
+                self.region_uuid = RegionUuid::Known(new_uuid);
 
                 /*
                  * If there is an expected region definition of any kind
@@ -1630,6 +1685,33 @@ impl DownstairsClient {
                     error!(self.log, "Received ExtentVersions out of order!");
                     return Err(NegotiationError::OutOfOrder);
                 }
+                if matches!(
+                    mode,
+                    ConnectionMode::Faulted | ConnectionMode::Replaced
+                ) {
+                    // Log the first extents, as startup reconcile does, so
+                    // we can see what this downstairs came back with before
+                    // live-repair compares it.
+                    const MAX_LOG: usize = 12;
+                    let n = flush_numbers.len().min(MAX_LOG);
+                    let cid = self.client_id;
+                    info!(
+                        self.log,
+                        "[{cid}]LR flush_numbers[0..{n}]: {:?}",
+                        &flush_numbers[..n]
+                    );
+                    info!(
+                        self.log,
+                        "[{cid}]LR generation[0..{n}]: {:?}",
+                        &gen_numbers[..n]
+                    );
+                    info!(
+                        self.log,
+                        "[{cid}]LR dirty[0..{n}]: {:?}",
+                        &dirty_bits[..n]
+                    );
+                }
+
                 /*
                  * Record this downstairs region info for later
                  * comparison with the other downstairs in this
@@ -1867,7 +1949,7 @@ impl DownstairsClient {
     }
 
     pub(crate) fn id(&self) -> Option<Uuid> {
-        self.region_uuid
+        self.region_uuid.id()
     }
 
     pub(crate) fn target_addr(&self) -> Option<SocketAddr> {
@@ -1911,6 +1993,46 @@ impl DownstairsClient {
     #[cfg(test)]
     pub(crate) fn set_been_active(&mut self, been_active: Option<bool>) {
         self.been_active = been_active;
+    }
+}
+
+/// Information about a downstairs' region UUID
+///
+/// The region UUID tells us if a downstairs that reconnects is the same
+/// region that we had before.  If we are replacing a downstairs, then the
+/// UUID must be different.  If we are not replacing and the UUID is
+/// different, then we are attempting to connect to the wrong downstairs and
+/// must not connect.
+///
+/// A UUID alone does not tell us that the downstairs was replaced and its UUID
+/// is about to change.  Because there is a delay between when we decide to
+/// replace a downstairs, and the new downstairs showing up and telling us its
+/// UUID, we indicate that here with the `Replacing` state.  This alerts us to
+/// the situation that we expect a new UUID to be coming, but also allows us to
+/// still report the old UUID which can be useful when logging the winding down
+/// of a task that was responsible for the connection to the old Downstairs.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum RegionUuid {
+    /// We have not received a region UUID yet
+    Unknown,
+
+    /// The region UUID from the last `Message::RegionInfo`
+    Known(Uuid),
+
+    /// The downstairs was replaced, and the replacement has not yet sent its
+    /// region UUID
+    Replacing { old: Uuid },
+}
+
+impl RegionUuid {
+    /// Returns the region UUID, or the old UUID while we are replacing
+    fn id(&self) -> Option<Uuid> {
+        match self {
+            RegionUuid::Unknown => None,
+            RegionUuid::Known(uuid) | RegionUuid::Replacing { old: uuid } => {
+                Some(*uuid)
+            }
+        }
     }
 }
 
@@ -2065,6 +2187,48 @@ pub(crate) enum NegotiationResult {
     LiveRepair,
 }
 
+/// The state of the other clients and of live-repair.  We use this when a
+/// read's data does not match the data from another client.
+#[derive(Debug)]
+pub(crate) struct MismatchContext {
+    pub states: ClientData<DsState>,
+    /// The live-repair source, the extent being repaired, and the lowest job
+    /// ID the clients under repair consider, if live-repair is running
+    pub repair: Option<(ClientId, ExtentId, JobId)>,
+    /// Blocks per extent
+    pub extent_size: Option<u64>,
+}
+
+impl MismatchContext {
+    pub(crate) fn describe(&self, work: &IOop) -> String {
+        let states: Vec<String> =
+            self.states.iter().map(|s| s.to_string()).collect();
+        let repair = match self.repair {
+            Some((source, extent, min_id)) => {
+                format!("source {source} extent {extent} min_id {min_id}")
+            }
+            None => "none".to_string(),
+        };
+        let extents = match (work, self.extent_size) {
+            (
+                IOop::Read {
+                    start_block, count, ..
+                },
+                Some(es),
+            ) if *count > 0 => format!(
+                "{}..={}",
+                start_block.0 / es,
+                (start_block.0 + count - 1) / es
+            ),
+            _ => "unknown".to_string(),
+        };
+        format!(
+            "clients: [{}] live-repair: {repair} read extents: {extents}",
+            states.join(", ")
+        )
+    }
+}
+
 /// Success value from [`DownstairsClient::should_send`]
 #[derive(Copy, Clone)]
 pub(crate) enum EnqueueResult {
@@ -2101,6 +2265,7 @@ impl EnqueueResult {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::BlockRes;
     use slog::Discard;
 
     fn test_client() -> DownstairsClient {
@@ -2356,6 +2521,195 @@ mod test {
 
         // This should not panic when a client is in Stopping(Replacing) state
         client.set_active_request();
+    }
+
+    /// Sends `RegionInfo` with the given region UUID to a client that is
+    /// waiting for it
+    fn send_region_uuid(
+        client: &mut DownstairsClient,
+        uuid: Uuid,
+        up_state: &UpstairsState,
+    ) -> Result<NegotiationResult, NegotiationError> {
+        let mut region_def = crate::RegionDefinition::default();
+        region_def.set_uuid(uuid);
+        let mut ddef = RegionDefinitionStatus::WaitingForDownstairs;
+        client.continue_negotiation(
+            Message::RegionInfo { region_def },
+            up_state,
+            &mut ddef,
+        )
+    }
+
+    /// Moves a connecting client to WaitForRegionInfo, keeping its mode
+    fn step_to_region_info(
+        client: &mut DownstairsClient,
+        up_state: &UpstairsState,
+    ) {
+        client.set_active_request();
+        let DsStateData::Connecting { mode, .. } = client.state_data() else {
+            panic!("client is not connecting: {:?}", client.state());
+        };
+        let mode = *mode;
+        for state in [
+            NegotiationStateData::WaitForPromote,
+            NegotiationStateData::WaitForRegionInfo,
+        ] {
+            client.checked_state_transition(
+                up_state,
+                DsStateData::Connecting { mode, state },
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_when_faulted() {
+        // Verify that a downstairs replaced while it is stopping for a fault
+        // accepts its replacement's new region UUID once we are active.
+        //
+        // When we fault, we have already asked the IO task to stop.  The
+        // replace does not change the stop reason and the downstairs restarts
+        // in ConnectionMode::Faulted instead of ConnectionMode::Replaced.  A
+        // fault alone does not allow a new UUID.
+        let up_state = UpstairsState::Active;
+        let mut client = test_client();
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active();
+
+        client.fault(&up_state, ClientFaultReason::RequestedFault);
+        client.replace(&up_state, "127.0.0.1:5555".parse().unwrap());
+        assert_eq!(
+            client.state(),
+            DsState::Stopping(ClientStopReason::Fault(
+                ClientFaultReason::RequestedFault
+            ))
+        );
+        assert_eq!(client.region_uuid, RegionUuid::Replacing { old });
+
+        // We keep reporting the old UUID until the replacement sends its
+        // own.
+        assert_eq!(client.id(), Some(old));
+
+        client.reinitialize(&up_state, true);
+        assert_eq!(
+            client.state(),
+            DsState::Connecting {
+                state: NegotiationState::Start,
+                mode: ConnectionMode::Faulted,
+            }
+        );
+
+        // The replacement connects, and its region has a new UUID.
+        step_to_region_info(&mut client, &up_state);
+        let new = Uuid::new_v4();
+        let r = send_region_uuid(&mut client, new, &up_state);
+        assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+        assert_eq!(client.region_uuid, RegionUuid::Known(new));
+        assert_eq!(client.id(), Some(new));
+    }
+
+    /// Replaces a client that is already stopping before we are active, then
+    /// checks that it restarts in ConnectionMode::New and accepts its
+    /// replacement's new region UUID
+    ///
+    /// `up_state` is our state when the client is replaced and restarted.
+    /// The replacement sends RegionInfo while we are Initializing.
+    fn check_replace_when_stopped_before_active(
+        mut client: DownstairsClient,
+        old: Uuid,
+        up_state: &UpstairsState,
+    ) {
+        let stopped = client.state();
+        assert!(matches!(stopped, DsState::Stopping(..)));
+
+        // The client is already stopping, so the replace does not change
+        // the stop reason.
+        client.replace(up_state, "127.0.0.1:5555".parse().unwrap());
+        assert_eq!(client.state(), stopped);
+        assert_eq!(client.region_uuid, RegionUuid::Replacing { old });
+
+        client.reinitialize(up_state, true);
+        let DsState::Connecting { mode, .. } = client.state() else {
+            panic!("client is not connecting: {:?}", client.state());
+        };
+        assert_eq!(mode, ConnectionMode::New);
+
+        let up_state = UpstairsState::Initializing;
+        step_to_region_info(&mut client, &up_state);
+        let new = Uuid::new_v4();
+        let r = send_region_uuid(&mut client, new, &up_state);
+        assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+        assert_eq!(client.region_uuid, RegionUuid::Known(new));
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_when_disabled() {
+        // Verify that a downstairs replaced while it is stopping because it
+        // was disabled accepts its replacement's new region UUID.
+        let up_state = UpstairsState::Initializing;
+        let mut client = test_client();
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active_request();
+
+        client.disable(&up_state);
+        assert_eq!(
+            client.state(),
+            DsState::Stopping(ClientStopReason::Disabled)
+        );
+        check_replace_when_stopped_before_active(client, old, &up_state);
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_when_negotiation_failed() {
+        // Verify that a downstairs replaced while it is stopping for a failed
+        // negotiation, before we are active, accepts its replacement's new
+        // region UUID.
+        let up_state = UpstairsState::Initializing;
+        let mut client = test_client();
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active_request();
+
+        client.abort_negotiation(
+            &up_state,
+            ClientNegotiationFailed::IncompatibleVersion,
+        );
+        check_replace_when_stopped_before_active(client, old, &up_state);
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_read_only_new_when_active() {
+        // Verify that a read only Upstairs accepts a replacement's new region
+        // UUID in ConnectionMode::New after we went active.
+        //
+        // The downstairs is replaced while we are trying to go active, so it
+        // restarts in ConnectionMode::New.  A read only Upstairs can go active
+        // with another downstairs while this one is still connecting.
+        let up_state = UpstairsState::GoActive {
+            res: BlockRes::dummy(),
+            min_quorum_deadline: None,
+        };
+        let mut client = test_client_with(true, MessageVersion::supported());
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active_request();
+
+        client.replace(&up_state, "127.0.0.1:5555".parse().unwrap());
+        assert_eq!(client.region_uuid, RegionUuid::Replacing { old });
+        client.reinitialize(&up_state, true);
+        step_to_region_info(&mut client, &up_state);
+
+        // We go active before the replacement sends RegionInfo.
+        let up_state = UpstairsState::Active;
+        let DsState::Connecting { mode, .. } = client.state() else {
+            panic!("client is not connecting: {:?}", client.state());
+        };
+        assert_eq!(mode, ConnectionMode::New);
+        let new = Uuid::new_v4();
+        let r = send_region_uuid(&mut client, new, &up_state);
+        assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+        assert_eq!(client.region_uuid, RegionUuid::Known(new));
     }
 }
 

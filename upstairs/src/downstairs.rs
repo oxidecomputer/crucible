@@ -17,7 +17,7 @@ use crate::{
     client::{
         ClientAction, ClientFaultReason, ClientNegotiationFailed,
         ClientRunResult, ClientStopReason, DownstairsClient, EnqueueResult,
-        NegotiationStateData, ShouldSendError,
+        MismatchContext, NegotiationStateData, ShouldSendError,
     },
     format_job_list,
     guest::GuestBlockRes,
@@ -1082,7 +1082,6 @@ impl Downstairs {
          * Set the next flush ID so we have if we need to repair.
          */
         self.next_flush = max_flush;
-        info!(self.log, "Next flush: {}", max_flush);
 
         /*
          * Determine what extents don't match and what to do
@@ -1103,6 +1102,16 @@ impl Downstairs {
                 max_gen,
             );
 
+            // Reconciliation stamps every extent it repairs with max_flush,
+            // so the first flush after it must use a newer number.
+            // Otherwise, an extent written after reconciliation can flush to
+            // the same generation and flush number as a copy that missed
+            // those writes, and live-repair will skip it (issue #1987).
+            // We must update this after we have picked the flush ID for
+            // reconciliation, otherwise we don't fix the issue in #1987
+            self.next_flush = max_flush + 1;
+            info!(self.log, "Next flush: {}", self.next_flush);
+
             let reconcile = ReconcileData::new(task_list, participating);
 
             info!(
@@ -1118,6 +1127,7 @@ impl Downstairs {
 
             true
         } else {
+            info!(self.log, "Next flush: {}", self.next_flush);
             info!(self.log, "All extents match");
             false
         }
@@ -1478,6 +1488,11 @@ impl Downstairs {
         let mut need_repair = Vec::new();
         debug!(self.log, "Get repair info for {} source", source);
         let good_ei = self.clients[source].repair_info.take().unwrap();
+        // What we compared, for the log
+        let mut compared = format!(
+            "source [{source}] g:{} f:{} d:{}",
+            good_ei.generation, good_ei.flush_number, good_ei.dirty
+        );
         for broken_extent in repair.iter() {
             // TODO: should this implementation be in DownstairsClient?
             debug!(self.log, "Get repair info for {} bad", broken_extent);
@@ -1491,6 +1506,10 @@ impl Downstairs {
             } else {
                 repair_ei.flush_number != good_ei.flush_number
             };
+            compared += &format!(
+                ", [{broken_extent}] g:{} f:{} d:{}",
+                repair_ei.generation, repair_ei.flush_number, repair_ei.dirty
+            );
 
             if repair {
                 need_repair.push(*broken_extent);
@@ -1504,7 +1523,10 @@ impl Downstairs {
         }
 
         if need_repair.is_empty() {
-            info!(self.log, "No repair needed for extent {}", extent);
+            info!(
+                self.log,
+                "No repair needed for extent {} {}", extent, compared
+            );
             for &cid in repair.iter() {
                 self.clients[cid].stats.extents_confirmed += 1;
             }
@@ -1514,7 +1536,11 @@ impl Downstairs {
         } else {
             info!(
                 self.log,
-                "Repair for extent {} s:{} d:{:?}", extent, source, need_repair
+                "Repair for extent {} s:{} d:{:?} {}",
+                extent,
+                source,
+                need_repair,
+                compared
             );
             for &cid in repair.iter() {
                 self.clients[cid].stats.extents_repaired += 1;
@@ -3651,12 +3677,25 @@ impl Downstairs {
             return;
         };
 
-        self.clients[client_id].process_io_completion(
+        if let Some(msg) = self.clients[client_id].process_io_completion(
             ds_id,
             job,
             responses,
             extent_info,
-        );
+        ) {
+            // This client's read data does not match another client's.  Add
+            // the state of the other clients and of live-repair, then panic.
+            let context = MismatchContext {
+                states: ClientData::from_fn(|cid| self.clients[cid].state()),
+                repair: self
+                    .repair
+                    .as_ref()
+                    .map(|r| (r.source_downstairs, r.active_extent, r.min_id)),
+                extent_size: self.ddef.as_ref().map(|d| d.extent_size().value),
+            };
+            let work = &self.ds_active.get(&ds_id).unwrap().work;
+            panic!("{msg}\n{}", context.describe(work));
+        }
 
         // Decide what to do when we have an error from this IO.
         // Mark this downstairs as bad if this was a write or flush
@@ -7813,10 +7852,6 @@ pub(crate) mod test {
             assert_eq!(ds.clients[cid].skipped_jobs.len(), 1);
         }
     }
-
-    // verify new work can progress with one failed downstairs.
-    // two failed downstairs, what to do?  All writes will fail, all flushes
-    // will fail, so, what?
 
     // What follows is a number of tests for the repair solver code,
     // specifically the repair_or_noop() function.  This set of tests

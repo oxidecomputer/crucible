@@ -12,6 +12,7 @@ mod integration_tests {
     use crucible::volume::VolumeBuilder;
     use crucible::*;
     use crucible_client_types::DownstairsInfo;
+    use crucible_client_types::DownstairsInfoConnectionMode;
     use crucible_client_types::DownstairsInfoNegotiationStatus;
     use crucible_client_types::DownstairsInfoStatus;
     use crucible_client_types::RegionExtentInfo;
@@ -502,20 +503,16 @@ mod integration_tests {
             Ok(())
         }
 
-        /// Stops the downstairs task, return a `(port, rport)` tuple
-        pub async fn stop(&mut self) -> Result<(u16, u16)> {
-            let ds = self.downstairs.take().unwrap();
-            let port = ds.address().port();
-            let rport = ds.repair_address().port();
-            ds.stop().await?;
-            Ok((port, rport))
-        }
-
         pub async fn reboot_read_write(&mut self) -> Result<()> {
-            self.reboot_read_write_with_ports(0, 0).await
+            self.reboot_read_write_at(0, 0).await
         }
 
-        pub async fn reboot_read_write_with_ports(
+        /// Start this Downstairs read-write on the given ports.
+        ///
+        /// An Upstairs that knew this Downstairs before it stopped will find
+        /// it again at the same ports, as it would after a restart.  Port 0
+        /// picks any free port.
+        pub async fn reboot_read_write_at(
             &mut self,
             port: u16,
             rport: u16,
@@ -558,6 +555,17 @@ mod integration_tests {
             .set_logger(csl())
             .build()?;
             downstairs.clone_region(source).await
+        }
+
+        // Stop this downstairs, freeing the port it was listening on.  Used
+        // to simulate a downstairs that is not running.  The address that was
+        // assigned during spawn is still recorded in any CrucibleOpts we
+        // handed out, so the upstairs will try (and fail) to connect to it.
+        pub async fn stop(&mut self) -> Result<()> {
+            if let Some(downstairs) = self.downstairs.take() {
+                downstairs.stop().await?;
+            }
+            Ok(())
         }
 
         pub fn address(&self) -> SocketAddr {
@@ -4463,6 +4471,163 @@ mod integration_tests {
         Ok(())
     }
 
+    /// Test that live-repair copies an extent that the guest wrote after
+    /// reconciliation, when nothing flushed between reconciliation and
+    /// live-repair (issue #1987).
+    #[tokio::test]
+    async fn integration_test_live_repair_after_reconcile_without_flush()
+    -> Result<()> {
+        const BLOCK_SIZE: usize = 512;
+
+        let mut tds = DefaultTestDownstairsSet::small(false).await?;
+        let log = csl();
+
+        // Step 1: Take actions to leave extent 0 dirty on at least one
+        // Downstairs so the next activation will use reconciliation to
+        // repair it.
+        //
+        // Write and flush to all extents.  Set a long flush timeout, so
+        // this Upstairs can't flush extent 0 clean on its own before we
+        // stop the Downstairs.
+        let mut opts = tds.opts();
+        opts.flush_timeout = Some(86400.0);
+        let (guest, io) = Guest::new(Some(log.clone()));
+        let _jh1 = up_main(opts, 1, None, io, None)?;
+        guest.activate().await?;
+        guest
+            .write(
+                BlockIndex(0),
+                BytesMut::from(vec![0x44; BLOCK_SIZE * 10].as_slice()),
+            )
+            .await?;
+        guest.flush(None).await?;
+
+        // Write to the region again, but without a flush.  Writes are
+        // fast acked, but the read must come from at least one Downstairs.
+        // With that read response we know the write has landed on at least
+        // one of the Downstairs, and that will trigger reconciliation.
+        guest
+            .write(
+                BlockIndex(0),
+                BytesMut::from(vec![0x55; BLOCK_SIZE * 10].as_slice()),
+            )
+            .await?;
+        let mut buffer = Buffer::new(1, BLOCK_SIZE);
+        guest.read(BlockIndex(0), &mut buffer).await?;
+
+        // Restart all three Downstairs, so we know there are no outstanding
+        // IOs to deal with.
+        tds.downstairs1.stop().await?;
+        tds.downstairs2.stop().await?;
+        tds.downstairs3.stop().await?;
+        tds.reboot_read_write().await?;
+
+        // Step 2: Start a new Upstairs at generation 2. This reconciles
+        // extent 0.  Set a long flush timeout to avoid a flush coming in
+        // when we don't expect it and ruining the test.
+        let mut opts = tds.opts();
+        opts.flush_timeout = Some(86400.0);
+        let (guest, io) = Guest::new(Some(log.clone()));
+        let _jh2 = up_main(opts, 2, None, io, None)?;
+        guest.activate().await?;
+
+        // Step 3: Downstairs 3 goes away, and the Upstairs marks it Offline.
+        let ds3_port = tds.downstairs3.address().port();
+        let ds3_rport = tds.downstairs3.repair_address().port();
+        tds.downstairs3.stop().await?;
+        wait_for_ds3(&guest, "Offline", |s| {
+            matches!(
+                s,
+                DownstairsInfoStatus::Connecting {
+                    mode: DownstairsInfoConnectionMode::Offline,
+                    ..
+                }
+            )
+        })
+        .await?;
+
+        // Step 4: The guest writes new data to extent 0, then enough writes
+        // to extent 1 that the Upstairs faults Downstairs 3 for too many
+        // outstanding jobs.  Downstairs 1 and 2 now have extent 0 dirty.
+        guest
+            .write(
+                BlockIndex(0),
+                BytesMut::from(vec![0x77; BLOCK_SIZE].as_slice()),
+            )
+            .await?;
+        for i in 0..IO_OUTSTANDING_MAX_JOBS + 100 {
+            guest
+                .write(
+                    BlockIndex(5 + (i as u64 % 5)),
+                    BytesMut::from(vec![0x66; BLOCK_SIZE].as_slice()),
+                )
+                .await?;
+        }
+        wait_for_ds3(&guest, "Faulted", |s| {
+            matches!(
+                s,
+                DownstairsInfoStatus::Connecting {
+                    mode: DownstairsInfoConnectionMode::Faulted,
+                    ..
+                }
+            )
+        })
+        .await?;
+
+        // Step 5: Downstairs 3 comes back at the same addresses, and
+        // live-repair runs.  Its flush and close of extent 0 is the first
+        // flush since reconciliation.
+        tds.downstairs3
+            .reboot_read_write_at(ds3_port, ds3_rport)
+            .await?;
+        wait_for_ds3(&guest, "Active", |s| {
+            matches!(s, DownstairsInfoStatus::Active)
+        })
+        .await?;
+
+        // Step 6: read back the block we wrote to extent 0.  We need the
+        // read to come back from all three Downstairs to verify they all
+        // have the same checksum.  To do that, we follow up the read
+        // with a deactivate, which will send a flush and force all the
+        // reads to come back so we can compare and verify all three are
+        // the same.  If Downstairs 3 still has the old data, the Upstairs
+        // panics with a read hash mismatch.
+        let mut buffer = Buffer::new(1, BLOCK_SIZE);
+        tokio::time::timeout(tokio::time::Duration::from_secs(30), async {
+            guest.read(BlockIndex(0), &mut buffer).await?;
+            guest.deactivate().await
+        })
+        .await??;
+        assert_eq!(vec![0x77_u8; BLOCK_SIZE], &buffer[..]);
+
+        Ok(())
+    }
+
+    /// Wait up to 60 seconds for Downstairs 3 to reach a state.
+    ///
+    /// `name` describes the state, for the error if we time out.
+    async fn wait_for_ds3<F: Fn(&DownstairsInfoStatus) -> bool>(
+        guest: &Guest,
+        name: &str,
+        f: F,
+    ) -> Result<()> {
+        for _ in 0..60 {
+            let VolumeInfo::Upstairs {
+                targets,
+                live_repair_in_progress,
+                ..
+            } = guest.query_volume_info().await?
+            else {
+                bail!("expected VolumeInfo::Upstairs");
+            };
+            if f(&targets[2].state) && !live_repair_in_progress {
+                return Ok(());
+            }
+            tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+        }
+        bail!("downstairs 3 did not become {name}")
+    }
+
     #[tokio::test]
     async fn integration_test_guest_replace_downstairs() -> Result<()> {
         // Test using the guest layer to verify we can replace
@@ -6613,7 +6778,9 @@ mod integration_tests {
         // count toward min-quorum.
         tds.activate_all_once().await.unwrap();
         let opts = tds.opts();
-        let (ds1_port, ds1_rport) = tds.downstairs1.stop().await.unwrap();
+        let ds1_port = tds.downstairs1.address().port();
+        let ds1_rport = tds.downstairs1.repair_address().port();
+        tds.downstairs1.stop().await.unwrap();
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
 
         let (guest, io) = Guest::new(None);
@@ -6633,7 +6800,7 @@ mod integration_tests {
         // We have to wait a while here, because there's a 10-second reconnect
         // delay.
         tds.downstairs1
-            .reboot_read_write_with_ports(ds1_port, ds1_rport)
+            .reboot_read_write_at(ds1_port, ds1_rport)
             .await
             .unwrap();
         tokio::time::sleep(tokio::time::Duration::from_secs(15)).await;
@@ -6670,7 +6837,9 @@ mod integration_tests {
 
         // Stop downstairs 1 before constructing the guest, so it won't be
         // included and we'll do min-quorum reconciliation.
-        let (port, rport) = tds.downstairs1.stop().await.unwrap();
+        let port = tds.downstairs1.address().port();
+        let rport = tds.downstairs1.repair_address().port();
+        tds.downstairs1.stop().await.unwrap();
 
         // Start the guest and do a write to ds 2 and 3.
         let (guest, io) = Guest::new(None);
@@ -6692,7 +6861,7 @@ mod integration_tests {
         // up again with DS 1 and 2, so min-quorum should do reconciliation.
 
         tds.downstairs1
-            .reboot_read_write_with_ports(port, rport)
+            .reboot_read_write_at(port, rport)
             .await
             .unwrap();
         tds.downstairs2.stop().await.unwrap();
@@ -6715,7 +6884,9 @@ mod integration_tests {
 
         // Stop downstairs 1 before constructing the guest, so it won't be
         // included and we'll do min-quorum reconciliation.
-        let (port, rport) = tds.downstairs1.stop().await.unwrap();
+        let port = tds.downstairs1.address().port();
+        let rport = tds.downstairs1.repair_address().port();
+        tds.downstairs1.stop().await.unwrap();
 
         // Start the guest and do a write to ds 2 and 3.
         let (guest, io) = Guest::new(None);
@@ -6734,7 +6905,7 @@ mod integration_tests {
 
         // Restart DS1, we're now eligible for min-quorum negotiation again
         tds.downstairs1
-            .reboot_read_write_with_ports(port, rport)
+            .reboot_read_write_at(port, rport)
             .await
             .unwrap();
 
@@ -6759,7 +6930,9 @@ mod integration_tests {
         // able to activate with just one.
         let old_addr = tds.downstairs1_address();
         tds.downstairs1.stop().await.unwrap();
-        let (port, rport) = tds.downstairs2.stop().await.unwrap();
+        let port = tds.downstairs2.address().port();
+        let rport = tds.downstairs2.repair_address().port();
+        tds.downstairs2.stop().await.unwrap();
 
         let (guest, io) = Guest::new(None);
         let guest = Arc::new(guest);
@@ -6824,7 +6997,7 @@ mod integration_tests {
         // Restart DS2.  With all three ready, we now activate through
         // reconciliation which includes the new Downstairs.
         tds.downstairs2
-            .reboot_read_write_with_ports(port, rport)
+            .reboot_read_write_at(port, rport)
             .await
             .unwrap();
 
