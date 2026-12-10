@@ -570,7 +570,8 @@ impl DownstairsClient {
             // replay jobs when reconnecting
             DsStateData::Active => ConnectionMode::Offline,
 
-            // Other failures during connection preserve the previous mode
+            // Other failures during connection preserve the previous mode,
+            // except New while the Upstairs is active (see below)
             DsStateData::Connecting { mode, .. } => *mode,
 
             // Faults or failures during live-repair must go through live-repair
@@ -585,20 +586,10 @@ impl DownstairsClient {
                 ConnectionMode::New
             }
 
-            // Failures during negotiation either restart from the beginning, or
-            // go through the live-repair path.
+            // Failures during negotiation restart from the beginning, or go
+            // through the live-repair path.
             DsStateData::Stopping(ClientStopReason::NegotiationFailed(..)) => {
-                match up_state {
-                    // If we haven't activated yet (or we're deactivating) then
-                    // start from New
-                    UpstairsState::GoActive(..)
-                    | UpstairsState::Initializing
-                    | UpstairsState::Disabled(..)
-                    | UpstairsState::Deactivating { .. } => ConnectionMode::New,
-
-                    // Otherwise, use live-repair
-                    UpstairsState::Active => ConnectionMode::Faulted,
-                }
+                ConnectionMode::New
             }
 
             DsStateData::Stopping(ClientStopReason::Replacing) => {
@@ -616,6 +607,20 @@ impl DownstairsClient {
                 }
             }
         };
+
+        // A client can't rejoin an active Upstairs through WaitQuorum,
+        // because we only act on WaitQuorum while going active.  If we would
+        // restart in New while the Upstairs is active, the client must come
+        // back through live-repair instead.  For that case we change the
+        // new_mode to Faulted.
+        let new_mode = if new_mode == ConnectionMode::New
+            && matches!(up_state, UpstairsState::Active)
+        {
+            ConnectionMode::Faulted
+        } else {
+            new_mode
+        };
+
         // Note that jobs are skipped / replayed in `Downstairs::reinitialize`,
         // which is (probably) the caller of this function!
 
@@ -1287,7 +1292,8 @@ impl DownstairsClient {
     /// Halts the client IO task, if not already disabled
     ///
     /// The IO task will automatically restart in the main event handler, coming
-    /// back in `ConnectionMode::New`
+    /// back in `ConnectionMode::New` (or `ConnectionMode::Faulted` if the
+    /// Upstairs is active)
     pub(crate) fn disable(&mut self, up_state: &UpstairsState) {
         // If the task is already disabled, then restarting the IO task just
         // puts us back in an identical place, so it's not necessary.

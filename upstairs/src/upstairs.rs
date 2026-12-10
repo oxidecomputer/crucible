@@ -2413,8 +2413,8 @@ impl Upstairs {
 pub(crate) mod test {
     use super::*;
     use crate::{
-        Block, BlockOp, BlockOpWaiter, DsStateData, JobId,
-        NegotiationStateData, RegionMetadata,
+        Block, BlockOp, BlockOpWaiter, ClientData, DownstairsMend, DsStateData,
+        JobId, NegotiationStateData, RegionMetadata,
         client::{ClientFaultReason, ClientStopReason},
         test::{make_encrypted_upstairs, make_upstairs},
     };
@@ -2504,6 +2504,87 @@ pub(crate) mod test {
                 &up.state,
                 DsStateData::Connecting { state, mode },
             );
+        }
+    }
+
+    /// Reconnect a client by sending it the negotiation messages a Downstairs
+    /// would send.  The last message is `ExtentVersions`.
+    ///
+    /// We don't pick the client's next state here.  The client's own
+    /// negotiation code decides where it ends up based on its connection mode.
+    ///
+    /// This function follows the negotiation path that ends with
+    /// `ExtentVersions`, which means all of the following are required for
+    /// this to be of use to you:
+    /// - The Upstairs must be read-write, because a read-only Upstairs
+    ///   doesn't ask for `BeenActive`.
+    /// - The Upstairs must be `Active` or `GoActive` which means the client
+    ///   restarts in `NegotiationState::Start`.  If the Upstairs is not active
+    ///   then we end up in other states and that's not what we want here.
+    /// - The client must not be `ConnectionMode::Offline` as that will send
+    ///   us off in a different direction as well.
+    /// - The region definition must be known, and `meta` must have one entry
+    ///   per extent in it.
+    ///
+    /// The Downstairs here answers `BeenActive` with `true`, as one that was
+    /// active before it disconnected would.
+    fn reconnect(up: &mut Upstairs, client_id: ClientId, meta: RegionMetadata) {
+        // Make sure the conditions expressed above are true.
+        assert!(
+            !up.cfg.read_only,
+            "reconnect requires a read-write upstairs"
+        );
+        assert!(
+            matches!(
+                up.state,
+                UpstairsState::Active | UpstairsState::GoActive(..)
+            ),
+            "reconnect requires an Active or GoActive upstairs, not {:?}",
+            up.state
+        );
+        let state = up.ds_state(client_id);
+        assert!(
+            matches!(
+                state,
+                DsState::Connecting {
+                    state: NegotiationState::Start,
+                    mode,
+                } if mode != ConnectionMode::Offline
+            ),
+            "reconnect requires a client in Start that isn't Offline, \
+             not {state:?}"
+        );
+        let region_def = up.get_region_definition();
+        assert_eq!(
+            meta.len(),
+            region_def.extent_count() as usize,
+            "reconnect requires one entry in meta per extent"
+        );
+        let gen_numbers = meta.iter().map(|m| m.generation).collect();
+        let flush_numbers = meta.iter().map(|m| m.flush).collect();
+        let dirty_bits = meta.iter().map(|m| m.dirty).collect();
+        for m in [
+            Message::YesItsMe {
+                version: u32::from(up.cfg.message_versions[0]),
+                repair_addr: "0.0.0.0:1".parse().unwrap(),
+            },
+            Message::YouAreNowActive {
+                upstairs_id: up.cfg.upstairs_id,
+                session_id: up.cfg.session_id,
+                generation: up.cfg.generation(),
+            },
+            Message::RegionInfo { region_def },
+            Message::BeenActive { been_active: true },
+            Message::ExtentVersions {
+                gen_numbers,
+                flush_numbers,
+                dirty_bits,
+            },
+        ] {
+            up.apply(UpstairsAction::Downstairs(DownstairsAction::Client {
+                client_id,
+                action: ClientAction::Response(m),
+            }));
         }
     }
 
@@ -4984,15 +5065,22 @@ pub(crate) mod test {
         assert_eq!(up.downstairs.reconcile_repair_needed(), expected_repairs);
     }
 
-    #[test]
-    fn test_downstairs_three_live_repair_failed_reconcile() {
-        // Regression test for crucible#1980.  Start with all three downstairs
-        // active, put all three into live-repair so that we fall back to
-        // reconciliation while the upstairs is active, then abort that
-        // reconciliation.  The downstairs should restart and come back
-        // through reconciliation, instead of panicking on an invalid state
-        // transition.
+    /// How reconciliation fails in [`three_live_repair_failed_reconcile`]
+    enum ReconcileFailure {
+        /// The Upstairs aborts reconciliation, which stops all three clients
+        Aborted,
+        /// Client 2's connection drops on its own, which aborts
+        /// reconciliation and stops the other two clients
+        Disconnect,
+    }
 
+    /// Start with all three Downstairs active, put all three into
+    /// live-repair so that we fall back to reconciliation while the
+    /// Upstairs is active, then make that reconciliation fail.
+    ///
+    /// Every Downstairs should come back, and since all three still need
+    /// repair and none are Active, reconciliation should start again.
+    fn three_live_repair_failed_reconcile(failure: ReconcileFailure) {
         let mut ddef = RegionDefinition::default();
         ddef.set_block_size(512);
         ddef.set_extent_size(Block::new_512(3));
@@ -5001,25 +5089,34 @@ pub(crate) mod test {
         let mut up = Upstairs::test_default(Some(ddef), false);
         up.force_active().unwrap();
 
+        // The extent versions each client reports before and after the
+        // failure, with one entry per extent.  We mark client 0 as dirty
+        // on every extent so we will need reconciliation.
+        let n = ddef.extent_count() as usize;
+        let meta = ClientData::from_fn(|id| {
+            RegionMetadata::new(
+                &vec![1; n],                      // generation
+                &vec![1; n],                      // flush
+                &vec![id == ClientId::new(0); n], // dirty
+            )
+        });
+        let mut refs = ClientMap::new();
+        for id in ClientId::iter() {
+            refs.insert(id, &meta[id]);
+        }
+        assert!(DownstairsMend::new(&refs, up.log.clone()).is_some());
+
         for id in ClientId::iter() {
             active_to_faulted(&mut up, id);
         }
-
         for id in ClientId::iter() {
-            faulted_to_live_repair_ready_with(
-                &mut up,
-                id,
-                RegionMetadata::new(
-                    &[1; 12],                      // generation
-                    &[1; 12],                      // flush
-                    &[id == ClientId::new(0); 12], // dirty
-                ),
-            );
+            faulted_to_live_repair_ready_with(&mut up, id, meta[id].clone());
             up.downstairs.clients[id].repair_addr =
                 Some("0.0.0.0:1".parse().unwrap());
         }
 
-        // Start reconciliation, because all three downstairs need live-repair
+        // This should start reconciliation, because all three downstairs
+        // need live-repair
         up.apply(UpstairsAction::NoOp);
         for id in ClientId::iter() {
             assert_eq!(
@@ -5031,59 +5128,64 @@ pub(crate) mod test {
             );
         }
 
-        // Reconciliation fails, which stops all three clients
-        up.downstairs.abort_reconciliation(&up.state);
+        // Make our Reconciliation fail according to what was passed
+        // into us.  The Upstairs stops every client that is still in
+        // reconciliation, and those restart when their tasks stop.
+        let stopped = match failure {
+            ReconcileFailure::Aborted => {
+                up.downstairs.abort_reconciliation(&up.state);
+                vec![ClientId::new(0), ClientId::new(1), ClientId::new(2)]
+            }
+            ReconcileFailure::Disconnect => {
+                up.apply_client_action(
+                    ClientId::new(2),
+                    ClientAction::TaskStopped(ClientRunResult::Finished),
+                );
+                vec![ClientId::new(0), ClientId::new(1)]
+            }
+        };
+
+        // Verify we are still active, and that none of our downstairs
+        // are still in reconciliation.
         assert!(matches!(up.state, UpstairsState::Active));
-        for id in ClientId::iter() {
+        assert!(!up.downstairs.reconcile_in_progress());
+        for id in stopped {
             assert_eq!(
                 up.ds_state(id),
                 DsState::Stopping(ClientStopReason::NegotiationFailed(
                     ClientNegotiationFailed::FailedReconcile
                 ))
             );
-        }
-
-        // When the client tasks stop, each client should restart in the
-        // Faulted mode (because the upstairs is active).
-        for id in ClientId::iter() {
             up.apply_client_action(
                 id,
                 ClientAction::TaskStopped(ClientRunResult::RequestedStop),
             );
-            assert_eq!(
-                up.ds_state(id),
-                DsState::Connecting {
-                    mode: ConnectionMode::Faulted,
-                    state: NegotiationState::Start,
-                }
-            );
         }
 
-        // Bring all three clients back to live-repair ready.  Since all three
-        // still need repair, we should fall back to reconciliation again.
+        // Bring all three clients back through negotiation and check that
+        // reconciliation starts again.
         for id in ClientId::iter() {
-            faulted_to_live_repair_ready_with(
-                &mut up,
-                id,
-                RegionMetadata::new(
-                    &[1; 12],                      // generation
-                    &[1; 12],                      // flush
-                    &[id == ClientId::new(0); 12], // dirty
-                ),
-            );
-            up.downstairs.clients[id].repair_addr =
-                Some("0.0.0.0:1".parse().unwrap());
+            reconnect(&mut up, id, meta[id].clone());
         }
         up.apply(UpstairsAction::NoOp);
-        for id in ClientId::iter() {
-            assert_eq!(
-                up.ds_state(id),
-                DsState::Connecting {
-                    mode: ConnectionMode::New,
-                    state: NegotiationState::Reconcile,
-                }
-            );
-        }
+        assert!(up.downstairs.reconcile_in_progress());
+        assert!(up.downstairs.reconcile_repair_needed() > 0);
+    }
+
+    #[test]
+    fn test_downstairs_three_live_repair_failed_reconcile() {
+        // Regression test for crucible#1980.  Before that fix, the clients
+        // panicked on an invalid state transition when they restarted.
+        three_live_repair_failed_reconcile(ReconcileFailure::Aborted);
+    }
+
+    #[test]
+    fn test_downstairs_three_live_repair_disconnect_during_reconcile() {
+        // The client that disconnected must come back the same way as the
+        // other two.  If it comes back New, it ends up in WaitQuorum while
+        // the others are in LiveRepairReady, and with no Active Downstairs,
+        // nothing can move the Upstairs forward from that state.
+        three_live_repair_failed_reconcile(ReconcileFailure::Disconnect);
     }
 
     #[tokio::test]
