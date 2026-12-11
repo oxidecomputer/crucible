@@ -828,6 +828,38 @@ impl DownstairsClient {
         }
     }
 
+    /// Sets the `DsStateData::Connecting` mode from `Faulted` back to `New`
+    ///
+    /// This undoes [`Self::set_connection_mode_faulted`] for a Downstairs
+    /// that was faulted because we began a min-quorum reconciliation without
+    /// it, and that min-quorum reconciliation was aborted without completion.
+    /// Because we are going to start over, we can move this Downstairs back
+    /// to `New` and, if it's present now, it can participate in the retry of
+    /// reconciliation when that begins.
+    pub(crate) fn clear_connection_mode_faulted(&mut self) {
+        let DsStateData::Connecting { mode, state } = &mut self.state else {
+            return;
+        };
+        if *mode != ConnectionMode::Faulted {
+            return;
+        }
+        info!(
+            self.log,
+            "{} [{}] connection mode Faulted -> New",
+            self.cfg.session_id,
+            self.client_id
+        );
+        *mode = ConnectionMode::New;
+        // If this Downstairs already reached LiveRepairReady, it is past the
+        // point where negotiation picks its path, so move it to WaitQuorum
+        // (keeping its region metadata) as the new path would have.  Nothing
+        // has written to it since it reported that metadata.
+        if let NegotiationStateData::LiveRepairReady(r) = state {
+            let r = std::mem::replace(r, RegionMetadata::new(&[], &[], &[]));
+            *state = NegotiationStateData::WaitQuorum(r);
+        }
+    }
+
     /// Applies an [`EnqueueResult`] for the given job
     ///
     /// If the job should be skipped, then it is added to `self.skipped_jobs`.

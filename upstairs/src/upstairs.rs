@@ -3228,6 +3228,133 @@ pub(crate) mod test {
         );
     }
 
+    /// Abort a min-quorum reconciliation of DS0 and DS1 by stopping DS0
+    ///
+    /// The steps are:
+    /// 1. DS0's task stops, as if its Downstairs went away.  DS0 was in
+    ///    Reconcile, so this aborts reconciliation.
+    /// 2. The abort tells DS1 to stop, so DS1 is now Stopping.
+    /// 3. DS1's task stops, and the Upstairs restarts it in New, so DS1 can
+    ///    negotiate again.
+    ///
+    /// DS0 does not come back.  Both min_quorum_abort_reconcile tests start
+    /// this way and then check what happened to DS2.
+    fn stop_ds0_to_abort_reconcile(up: &mut Upstairs) {
+        up.apply_client_action(
+            ClientId::new(0),
+            ClientAction::TaskStopped(ClientRunResult::ConnectionTimeout),
+        );
+        assert!(!up.downstairs.reconcile_in_progress());
+        assert_eq!(
+            up.ds_state(ClientId::new(1)),
+            DsState::Stopping(ClientStopReason::NegotiationFailed(
+                ClientNegotiationFailed::FailedReconcile
+            ))
+        );
+        up.apply_client_action(
+            ClientId::new(1),
+            ClientAction::TaskStopped(ClientRunResult::RequestedStop),
+        );
+    }
+
+    #[tokio::test]
+    async fn min_quorum_abort_reconcile_resets_live_repair_ready_third() {
+        // Test that a Downstairs left out of an aborted min-quorum
+        // reconciliation can count toward the next quorum.
+        //
+        // Setup:
+        // Start min-quorum reconciliation with DS0 and DS1.  DS2 goes to
+        // Faulted, then makes its way over to LiveRepairReady.  We then make
+        // DS0 go away (and not come back), which causes us to abort the
+        // reconciliation.
+        let (mut up, _rx) = min_quorum_replace_upstairs(true);
+        up.on_min_quorum();
+        up.apply_client_action(
+            ClientId::new(2),
+            ClientAction::TaskStopped(ClientRunResult::ConnectionTimeout),
+        );
+        assert_reconciling_without_ds2(&up);
+
+        faulted_to_live_repair_ready_with(
+            &mut up,
+            ClientId::new(2),
+            RegionMetadata::new(&[0; 4], &[1; 4], &[false; 4]),
+        );
+        up.downstairs.clients[ClientId::new(2)].set_been_active(Some(true));
+
+        stop_ds0_to_abort_reconcile(&mut up);
+
+        // DS2 is in WaitQuorum now, with the metadata it reported.
+        assert_eq!(
+            up.ds_state(ClientId::new(2)),
+            DsState::Connecting {
+                state: NegotiationState::WaitQuorum,
+                mode: ConnectionMode::New,
+            }
+        );
+
+        // DS1 comes back, which gives DS1 and DS2 a min-quorum.
+        to_wait_quorum_flush(&mut up, ClientId::new(1), Some(true), 0);
+        assert!(min_quorum_deadline(&up).is_some());
+
+        // Restarting a task clears its repair address, and negotiation
+        // would have set it again.
+        for cid in [ClientId::new(1), ClientId::new(2)] {
+            up.downstairs.clients[cid].repair_addr =
+                Some("0.0.0.0:1".parse().unwrap());
+        }
+
+        // DS1 and DS2 reconcile and go active, and DS0 must come back
+        // through live-repair.
+        up.on_min_quorum();
+        let mut done = false;
+        for _ in 0..100 {
+            done = up.downstairs.ack_reconciliation_job(&up.state);
+            if done {
+                break;
+            }
+        }
+        assert!(done);
+        up.on_reconciliation_done(true);
+
+        assert!(matches!(up.state, UpstairsState::Active));
+        for cid in [ClientId::new(1), ClientId::new(2)] {
+            assert_eq!(up.ds_state(cid), DsState::Active);
+        }
+        assert!(matches!(
+            up.ds_state(ClientId::new(0)),
+            DsState::Connecting {
+                mode: ConnectionMode::Faulted,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn min_quorum_abort_reconcile_resets_connecting_third() {
+        // Test that a Downstairs left out of an aborted min-quorum
+        // reconciliation, which has not finished negotiating yet, goes
+        // back to ConnectionMode::New.  When it finishes negotiating, it
+        // will reach WaitQuorum instead of LiveRepairReady.
+        let (mut up, _rx) = min_quorum_replace_upstairs(true);
+        up.on_min_quorum();
+        up.apply_client_action(
+            ClientId::new(2),
+            ClientAction::TaskStopped(ClientRunResult::ConnectionTimeout),
+        );
+        assert_reconciling_without_ds2(&up);
+
+        stop_ds0_to_abort_reconcile(&mut up);
+
+        assert_eq!(
+            up.ds_state(ClientId::new(2)),
+            DsState::Connecting {
+                state: NegotiationState::Start,
+                mode: ConnectionMode::New,
+            }
+        );
+    }
+
     #[test]
     fn reconcile_ro_ready_with_one() {
         // Verify we can activate with just one downstairs ready on a read only

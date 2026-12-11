@@ -2118,6 +2118,17 @@ impl Downstairs {
             }
         }
 
+        // A Downstairs left out of a min-quorum reconciliation was set to
+        // come back through live-repair.  Now that reconciliation is aborted,
+        // it must negotiate as a new Downstairs again.  By doing this, we
+        // enable this Downstairs to participate in the next reconciliation
+        // attempt.
+        if let Some(r) = &self.reconcile {
+            for i in ClientId::iter().filter(|i| !r.participating[*i]) {
+                self.clients[i].clear_connection_mode_faulted();
+            }
+        }
+
         info!(self.log, "Clear out existing repair work queue");
 
         if let Some(r) = self.reconcile.take() {
