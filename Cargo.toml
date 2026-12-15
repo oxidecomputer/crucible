@@ -137,13 +137,13 @@ usdt = "0.6.0"
 uuid = { version = "1", features = [ "serde", "v4" ] }
 
 # git
-omicron-common = { git = "https://github.com/oxidecomputer/omicron", rev = "14c7e9310cb527a42087579a6d1dc0e702cca37e" }
-nexus-client = { git = "https://github.com/oxidecomputer/omicron", rev = "14c7e9310cb527a42087579a6d1dc0e702cca37e" }
-internal-dns-resolver = { git = "https://github.com/oxidecomputer/omicron", rev = "14c7e9310cb527a42087579a6d1dc0e702cca37e" }
-internal-dns-types = { git = "https://github.com/oxidecomputer/omicron", rev = "14c7e9310cb527a42087579a6d1dc0e702cca37e" }
-omicron-uuid-kinds = { git = "https://github.com/oxidecomputer/omicron", rev = "14c7e9310cb527a42087579a6d1dc0e702cca37e" }
-oximeter = { git = "https://github.com/oxidecomputer/omicron", rev = "14c7e9310cb527a42087579a6d1dc0e702cca37e" }
-oximeter-producer = { git = "https://github.com/oxidecomputer/omicron", rev = "14c7e9310cb527a42087579a6d1dc0e702cca37e" }
+omicron-common = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
+nexus-client = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
+internal-dns-resolver = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
+internal-dns-types = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
+omicron-uuid-kinds = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
+oximeter = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
+oximeter-producer = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
 
 openapi-lint = { git = "https://github.com/oxidecomputer/openapi-lint", rev = "619147ca8203e3f287695a3ff89050c8b7346be4" }
 
