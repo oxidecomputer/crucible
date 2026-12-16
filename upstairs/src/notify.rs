@@ -293,12 +293,18 @@ async fn notify_task_nexus(
                 repairs,
             } => {
                 let upstairs_id = TypedUuid::from_untyped_uuid(*upstairs_id);
-                let (description, repair_type) =
-                    if matches!(m, NotifyRequest::LiveRepairFinish { .. }) {
-                        ("live repair finish", UpstairsRepairType::Live)
-                    } else {
-                        ("reconcile finish", UpstairsRepairType::Reconciliation)
-                    };
+                let live = matches!(m, NotifyRequest::LiveRepairFinish { .. });
+                let repair_type = if live {
+                    UpstairsRepairType::Live
+                } else {
+                    UpstairsRepairType::Reconciliation
+                };
+                let description = match (live, *aborted) {
+                    (true, false) => "live repair finish",
+                    (true, true) => "live repair aborted",
+                    (false, false) => "reconcile finish",
+                    (false, true) => "reconcile aborted",
+                };
                 let info = RepairFinishInfo {
                     time,
                     repair_id: TypedUuid::from_untyped_uuid(*repair_id),
