@@ -2,12 +2,12 @@
 
 //! ctop - watch every crucible upstairs on the system.
 //!
-//! `cmon dtrace` reads the raw dtrace output from stdin, which means
+//! `cmon dtrace` reads the raw dtrace output from stdin which required
 //! running the dtrace script yourself and piping it in.  ctop runs the
-//! equivalent command itself and reads its output.
+//! equivalent command itself internally and reads and displays its output.
 //!
-//! ctop keeps one row per session and updates it in place, so a screen
-//! of upstairs can be watched at once.
+//! ctop keeps one row per session and updates it in place which allows a
+//! screen of upstairs to be watched at once.
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -43,32 +43,34 @@ use tokio::sync::{Notify, RwLock};
 
 /// The dtrace command we run by default
 ///
-/// This is `tools/dtrace/upstairs_raw.d` as a one liner, so ctop does
-/// not have to find a script file on disk.  The differences from the
-/// script: -Z so dtrace waits for a matching probe instead of failing
-/// when no upstairs is running yet, and -q to keep dtrace from printing
-/// a header of its own.
+/// This is really `tools/dtrace/upstairs_raw.d` as a one liner. We include
+/// it here so we don't have to find a script file on disk.  The differences
+/// from the script are addition of -Z and -q.   -Z so dtrace waits for a
+/// matching probe instead of failing when no upstairs is running yet, and
+/// -q to keep dtrace from printing a header of its own.
 ///
-/// dtrace needs privileges, so ctop has to be started with them
-/// (`pfexec ctop`).  Without them dtrace exits immediately, and ctop
-/// reports why on the way out.
+/// dtrace needs privileges so ctop should be started with them
+/// (`pfexec ctop`) or run as root.  Without them dtrace exits immediately
+/// and ctop reports that.
 const DEFAULT_DTRACE_CMD: &str = r#"dtrace -Z -q -x strsize=2k -n 'crucible_upstairs*:::up-status { printf("{\"pid\":%d,\"status\":%s}\n", pid, json(copyinstr(arg1), "ok")); }'"#;
 
-/// How often the display loop wakes to look for keyboard input.  This
-/// only drains the input queue. The redraw is decided separately.
+/// How often the display loop wakes to look for keyboard input.  Waking
+/// up only reads the queued keys.  When to redraw is decided separately,
+/// using [`REFRESH_INTERVAL`].
 const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How often the table is redrawn, showing whatever has arrived since
 /// the last time.
 ///
 /// Each upstairs reports once a second, but at whatever point in the
-/// second it happens to fire, so redrawing as records land updates a
-/// different few rows each time and the table never settles.  Drawing
-/// on a tick of our own shows every row that reported, together.
+/// second it happens to fire.  If we were to update whenever the probe
+/// fires it means each line of output would update independently, and
+/// that looks terrible.  What we do instead is collect all the output
+/// and then display whatever we have at this given interval.
 ///
-/// It is also what keeps the clock and the stale marks honest: a
-/// session goes stale by not reporting, so nothing else would fire to
-/// mark it.
+/// The timer also keeps the clock and the stale marks up to date.  A
+/// session becomes stale by not reporting, so without the timer there
+/// would be no redraw to mark it.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How many trailing lines of the dtrace command's stderr to keep.  We
@@ -77,12 +79,12 @@ const MAX_STDERR_LINES: usize = 5;
 
 /// How long a session can go without reporting before its row is
 /// marked stale.  The upstairs fires the probe once a second, so a few
-/// seconds of silence means something has its attention.
+/// seconds of silence is enough to indicate it has gone stale.
 const STALE_THRESHOLD_SECS: u64 = 5;
 
 /// How long a session can go without reporting before its row is
-/// dropped.  An upstairs that has exited is never coming back, and its
-/// row would otherwise sit there forever.
+/// dropped.  An upstairs that has exited is never coming back and its
+/// row would otherwise sit here forever.
 const REMOVE_THRESHOLD_SECS: u64 = 30;
 
 /// How many job deltas to remember per session.  More than fits across
@@ -117,8 +119,7 @@ struct Args {
 
 /// What the dtrace command is doing.
 ///
-/// An empty table on its own is ambiguous, it means either that no
-/// upstairs is running, or that dtrace never started. Say which it is.
+/// When the table is empty, display a reason why.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 enum ReaderStatus {
     /// Started, but nothing has arrived yet.
@@ -133,8 +134,8 @@ enum ReaderStatus {
 }
 
 impl ReaderStatus {
-    /// What to show under the clock, or None once records are arriving
-    /// and the table speaks for itself.
+    /// What to show under the clock, or `None` once records are arriving
+    /// and the table itself shows that dtrace is working.
     fn line(&self) -> Option<&str> {
         match self {
             ReaderStatus::Waiting => Some("waiting for dtrace output..."),
@@ -146,16 +147,16 @@ impl ReaderStatus {
 
 /// What the sparklines are measured against.
 ///
-/// Both settings start at zero; they differ in what counts as a full
+/// Both settings start at zero, they differ in what counts as a full
 /// height bar.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum SparkScale {
-    /// The busiest sample on screen, so the rows can be compared with
+    /// The busiest sample on screen so the rows can be compared with
     /// each other.  A quiet session next to a busy one reads as flat.
     #[default]
     Global,
 
-    /// Each session's own busiest sample, so every row fills its
+    /// Each session's own busiest sample.  This means every row fills its
     /// height and shows its shape.  Nothing can be read across rows: a
     /// session doing ten jobs a second looks like one doing ten
     /// thousand.
@@ -188,8 +189,8 @@ struct SessionData {
     last_job_id: u64,
     current_delta: Option<u64>,
 
-    /// When the last record for this session arrived, which is what
-    /// makes a row stale and eventually removes it.
+    /// When the last record for this session arrived. This is what
+    /// we use to make a row stale and eventually remove it.
     last_updated: Instant,
 
     /// The last `MAX_DELTA_HISTORY` job deltas, oldest first, for the
@@ -197,7 +198,7 @@ struct SessionData {
     delta_history: VecDeque<u64>,
 }
 
-/// What the reader has collected, for the display to draw.
+/// What the reader has collected for the display to draw.
 #[derive(Debug, Default)]
 struct CtopState {
     /// Keyed on session id.  A pid can hold more than one session, and
@@ -224,7 +225,7 @@ struct CtopState {
 /// The command is run through a shell so the quoting in a dtrace one
 /// liner survives, and with kill_on_drop so the child does not outlive
 /// us.  Its stderr is captured so that a dtrace which gives up can
-/// say why, since the display owns the screen by then.
+/// say why since the display owns the screen by then.
 ///
 /// Records for different sessions arrive interleaved, because the probe
 /// matches every upstairs on the system.  A job ID only means anything
@@ -544,8 +545,8 @@ fn render_detail_view(
         history.iter().sum::<u64>() / history.len() as u64
     };
 
-    // A session sitting at one value has no range to plot in, and a
-    // zero height axis draws nothing at all.
+    // A session with one value has no range to plot. A zero height axis
+    // has nothing to draw.
     let (y_low, y_high) = if low == high {
         (low, high + 1)
     } else {
@@ -554,8 +555,8 @@ fn render_detail_view(
 
     // Labels down the y axis, high to low, taken from the data rather
     // than from the axis above.  A flat session's axis was widened to
-    // give its line somewhere to sit, and labelling that widened bound
-    // would put a number on the axis the session never reached.
+    // give its line somewhere to sit.  Labelling that widened bound
+    // would put a number on the axis the session did not reach.
     //
     // Deduplicated because a narrow range collapses them onto each
     // other, and a flat one collapses them all onto its single value.
@@ -808,7 +809,7 @@ fn render_table_view(
     Ok(())
 }
 
-/// Redraw and handle input until the user quits or the reader stops.
+/// Redraw and handle input until the user quits.
 async fn display_loop(
     state: &Arc<RwLock<CtopState>>,
     notify: &Notify,
@@ -819,8 +820,8 @@ async fn display_loop(
 
     let mut last_draw = Instant::now();
 
-    // The first pass paints, so there is something on screen before
-    // anything has happened.
+    // Draw on the first pass through the loop, so the screen is not
+    // blank until the first refresh.
     let mut needs_draw = true;
 
     loop {
@@ -901,16 +902,17 @@ async fn display_loop(
                         input_pending = true;
                     }
                 }
-                // ratatui resizes itself on the next draw; we only
-                // have to know that one is needed.
+                // ratatui picks up the new size on its next draw, so
+                // we only need to make sure a draw happens.
                 Event::Resize(..) => input_pending = true,
                 _ => {}
             }
         }
 
-        // Input is answered at once so the display keeps up with the
-        // keyboard.  Records are not: they wait for the next tick and
-        // are drawn together with everything else that arrived.
+        // Redraw right away after input, so the display keeps up with
+        // the keyboard.  New records don't cause a redraw.  They are
+        // drawn at the next refresh, along with everything else that
+        // arrived since the last one.
         needs_draw = input_pending || last_draw.elapsed() >= REFRESH_INTERVAL;
     }
 }
@@ -985,7 +987,10 @@ async fn main() -> Result<()> {
 
     display_result?;
 
-    // Nested because of the timeout and the join.
+    // The outer Result is the timeout, the next is the join, and the
+    // innermost one is what reader_loop returned.  Only an error from the
+    // reader itself is worth reporting.  A reader still running when
+    // the user quit is not a failure.
     match reader_result {
         Ok(Ok(Err(e))) => Err(e),
         _ => Ok(()),
