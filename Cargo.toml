@@ -138,7 +138,7 @@ uuid = { version = "1", features = [ "serde", "v4" ] }
 
 # git
 omicron-common = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
-nexus-client = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
+nexus-client = { git = "https://github.com/oxidecomputer/omicron", rev = "893aae48272fe8e2cf1516705a513f7d23f2e50d" }
 internal-dns-resolver = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
 internal-dns-types = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
 omicron-uuid-kinds = { git = "https://github.com/oxidecomputer/omicron", rev = "08a7d2410a30fe11cddc68d899304e12c0980d53" }
