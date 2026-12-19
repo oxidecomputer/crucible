@@ -2353,6 +2353,7 @@ mod test {
             dir.join("downstairs-8810.txt"),
             0,
             false,
+            None,
         ));
         let (tx, rx) = mpsc::channel(10);
         let (action_tx, action_rx) = mpsc::channel(10);
