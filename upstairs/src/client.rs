@@ -500,7 +500,7 @@ impl DownstairsClient {
     pub(crate) fn ready_to_deactivate(&self) -> bool {
         match &self.state {
             DsStateData::Connecting {
-                mode: ConnectionMode::New,
+                mode: ConnectionMode::New | ConnectionMode::Faulted,
                 state: NegotiationStateData::WaitConnect(..),
             } => {
                 info!(
@@ -1013,6 +1013,14 @@ impl DownstairsClient {
                     )
                 )
             }
+
+            (
+                DsStateData::Active,
+                DsStateData::Connecting {
+                    mode: ConnectionMode::Faulted,
+                    state: NegotiationStateData::WaitConnect(..),
+                },
+            ) => matches!(up_state, UpstairsState::Deactivating(..)),
 
             // When can we stop the IO task ourselves?
             (DsStateData::LiveRepair, DsStateData::Active) => true,
