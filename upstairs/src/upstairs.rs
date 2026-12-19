@@ -24,6 +24,7 @@ use crate::{
 use crucible_client_types::RegionExtentInfo;
 use crucible_client_types::VolumeInfo;
 use crucible_common::{BlockIndex, CrucibleError};
+use crucible_protocol::MessageVersion;
 use serde::{Deserialize, Serialize};
 
 use std::{
@@ -302,6 +303,11 @@ pub(crate) struct UpstairsConfig {
     ///
     /// This is `Some(..)` if a key is provided in the `CrucibleOpts`
     pub encryption_context: Option<EncryptionContext>,
+
+    /// Message versions we offer to each downstairs, newest first
+    ///
+    /// This is `MessageVersion::supported()`, except in tests.
+    pub message_versions: &'static [MessageVersion],
 }
 
 impl UpstairsConfig {
@@ -381,6 +387,7 @@ impl Upstairs {
             session_id,
             generation: AtomicU64::new(generation),
             read_only: opt.read_only,
+            message_versions: MessageVersion::supported(),
         });
 
         info!(log, "Crucible stats registered with UUID: {}", uuid);
@@ -1172,7 +1179,14 @@ impl Upstairs {
                     done.send_err(CrucibleError::UpstairsInactive);
                     return;
                 }
-
+                if self.cfg.read_only {
+                    // While we ACK a guest sent flush here, The upstairs
+                    // internally will still send a flush to all connected RO
+                    // downstairs, which they are expected to handle.  This
+                    // internal flush serves to clean out completed jobs.
+                    done.send_ok(());
+                    return;
+                }
                 let n = self.downstairs.active_client_count();
                 let required = if snapshot_details.is_some() { 3 } else { 2 };
                 if n < required {
@@ -1203,6 +1217,20 @@ impl Upstairs {
                     &self.state,
                     crate::client::ClientFaultReason::RequestedFault,
                 );
+                done.send_ok(());
+            }
+
+            #[cfg(test)]
+            BlockOp::FlushCheck { done } => {
+                // Deterministically run the work the automatic flush timer
+                // does, so a test can trigger the internal flush that a
+                // read-only guest flush intentionally skips.  We omit the
+                // timer's has_jobs guard because the test is forcing this
+                // explicitly.
+                if self.need_flush {
+                    let io_guard = self.try_acquire_io(0);
+                    self.submit_flush(None, None, io_guard);
+                }
                 done.send_ok(());
             }
         }
@@ -1747,6 +1775,7 @@ impl Upstairs {
             | Message::ReadOnlyMismatch { .. }
             | Message::YouAreNowActive { .. }
             | Message::RegionInfo { .. }
+            | Message::BeenActive { .. }
             | Message::ExtentVersions { .. } => {
                 // negotiation and initial reconciliation
                 let r = self.downstairs.clients[client_id]
@@ -1861,7 +1890,8 @@ impl Upstairs {
             | Message::ExtentReopen { .. }
             | Message::ExtentVersionsPlease
             | Message::PromoteToActive { .. }
-            | Message::Unknown(..) => {
+            | Message::BeenActivePlease
+            | Message::YouHaveBeenActive { .. } => {
                 panic!("invalid response {m:?}")
             }
         }
@@ -2028,7 +2058,8 @@ impl Upstairs {
     ///
     /// Read only upstairs don't have any reconciliation to do. If we are the
     /// first downstairs to join, then activate the upstairs.  Otherwise just
-    /// move downstairs in WaitQuorum to Active.
+    /// move downstairs in WaitQuorum to Active. If the upstairs is
+    /// deactivating, deactivate any downstairs in WaitQuorum.
     ///
     /// # Panics
     /// If this upstairs is not read only.
@@ -2064,6 +2095,28 @@ impl Upstairs {
                 // the active region set.
                 info!(self.log, "Added downstairs to the active Upstairs");
                 self.downstairs.on_reconciliation_skipped(false);
+            }
+            UpstairsState::Deactivating(..) => {
+                // A downstairs has reached WaitQuorum, but we are
+                // already deactivating. Deactivate any client in
+                // WaitQuorum so the deactivation can complete.
+                for i in ClientId::iter() {
+                    if matches!(
+                        self.downstairs.clients[i].state(),
+                        DsState::Connecting {
+                            state: NegotiationState::WaitQuorum,
+                            ..
+                        }
+                    ) {
+                        info!(
+                            self.log,
+                            "deactivating client {i} in \
+                             WaitQuorum during read-only \
+                             reconciliation skip"
+                        );
+                        self.downstairs.clients[i].deactivate(&self.state);
+                    }
+                }
             }
             _ => {
                 warn!(
@@ -2281,6 +2334,7 @@ impl Upstairs {
                             NegotiationStateData::Start
                             | NegotiationStateData::WaitForPromote
                             | NegotiationStateData::WaitForRegionInfo
+                            | NegotiationStateData::WaitForBeenActive
                             | NegotiationStateData::GetExtentVersions => {
                                 DownstairsInfoNegotiationStatus::Negotiating
                             }
@@ -4930,6 +4984,108 @@ pub(crate) mod test {
         assert_eq!(up.downstairs.reconcile_repair_needed(), expected_repairs);
     }
 
+    #[test]
+    fn test_downstairs_three_live_repair_failed_reconcile() {
+        // Regression test for crucible#1980.  Start with all three downstairs
+        // active, put all three into live-repair so that we fall back to
+        // reconciliation while the upstairs is active, then abort that
+        // reconciliation.  The downstairs should restart and come back
+        // through reconciliation, instead of panicking on an invalid state
+        // transition.
+
+        let mut ddef = RegionDefinition::default();
+        ddef.set_block_size(512);
+        ddef.set_extent_size(Block::new_512(3));
+        ddef.set_extent_count(4);
+
+        let mut up = Upstairs::test_default(Some(ddef), false);
+        up.force_active().unwrap();
+
+        for id in ClientId::iter() {
+            active_to_faulted(&mut up, id);
+        }
+
+        for id in ClientId::iter() {
+            faulted_to_live_repair_ready_with(
+                &mut up,
+                id,
+                RegionMetadata::new(
+                    &[1; 12],                      // generation
+                    &[1; 12],                      // flush
+                    &[id == ClientId::new(0); 12], // dirty
+                ),
+            );
+            up.downstairs.clients[id].repair_addr =
+                Some("0.0.0.0:1".parse().unwrap());
+        }
+
+        // Start reconciliation, because all three downstairs need live-repair
+        up.apply(UpstairsAction::NoOp);
+        for id in ClientId::iter() {
+            assert_eq!(
+                up.ds_state(id),
+                DsState::Connecting {
+                    mode: ConnectionMode::New,
+                    state: NegotiationState::Reconcile,
+                }
+            );
+        }
+
+        // Reconciliation fails, which stops all three clients
+        up.downstairs.abort_reconciliation(&up.state);
+        assert!(matches!(up.state, UpstairsState::Active));
+        for id in ClientId::iter() {
+            assert_eq!(
+                up.ds_state(id),
+                DsState::Stopping(ClientStopReason::NegotiationFailed(
+                    ClientNegotiationFailed::FailedReconcile
+                ))
+            );
+        }
+
+        // When the client tasks stop, each client should restart in the
+        // Faulted mode (because the upstairs is active).
+        for id in ClientId::iter() {
+            up.apply_client_action(
+                id,
+                ClientAction::TaskStopped(ClientRunResult::RequestedStop),
+            );
+            assert_eq!(
+                up.ds_state(id),
+                DsState::Connecting {
+                    mode: ConnectionMode::Faulted,
+                    state: NegotiationState::Start,
+                }
+            );
+        }
+
+        // Bring all three clients back to live-repair ready.  Since all three
+        // still need repair, we should fall back to reconciliation again.
+        for id in ClientId::iter() {
+            faulted_to_live_repair_ready_with(
+                &mut up,
+                id,
+                RegionMetadata::new(
+                    &[1; 12],                      // generation
+                    &[1; 12],                      // flush
+                    &[id == ClientId::new(0); 12], // dirty
+                ),
+            );
+            up.downstairs.clients[id].repair_addr =
+                Some("0.0.0.0:1".parse().unwrap());
+        }
+        up.apply(UpstairsAction::NoOp);
+        for id in ClientId::iter() {
+            assert_eq!(
+                up.ds_state(id),
+                DsState::Connecting {
+                    mode: ConnectionMode::New,
+                    state: NegotiationState::Reconcile,
+                }
+            );
+        }
+    }
+
     #[tokio::test]
     async fn test_reject_snapshot_of_read_only_upstairs() {
         let mut ddef = RegionDefinition::default();
@@ -4954,5 +5110,117 @@ pub(crate) mod test {
             brw.wait().await,
             Err(CrucibleError::ModifyingReadOnlyRegion),
         ));
+    }
+
+    /// Verify that a read-only upstairs that is deactivating can
+    /// handle a downstairs reaching WaitQuorum.
+    #[tokio::test]
+    async fn deactivate_ro_with_late_third_downstairs() {
+        // Activate with only two downstairs
+        let ddef = RegionDefinition::default();
+        let mut up = Upstairs::test_default(Some(ddef), true);
+        for cid in [ClientId::new(0), ClientId::new(1)] {
+            for state in [
+                NegotiationStateData::Start,
+                NegotiationStateData::WaitForPromote,
+                NegotiationStateData::WaitForRegionInfo,
+                NegotiationStateData::GetExtentVersions,
+                NegotiationStateData::WaitQuorum(Default::default()),
+            ] {
+                up.ds_transition(
+                    cid,
+                    DsStateData::Connecting {
+                        mode: ConnectionMode::New,
+                        state,
+                    },
+                );
+            }
+        }
+        let (_rx, done) = BlockOpWaiter::pair();
+        up.state = UpstairsState::GoActive(done);
+
+        up.connect_ro_region_set();
+        assert!(matches!(&up.state, &UpstairsState::Active));
+
+        // Now request deactivation.
+        let (ds_done_brw, ds_done_res) = BlockOpWaiter::pair();
+        up.apply(UpstairsAction::Guest(BlockOp::Deactivate {
+            done: ds_done_res,
+        }));
+
+        // Clients 0 and 1 were Active, so they are now deactivating.
+        assert_eq!(
+            up.ds_state(ClientId::new(0)),
+            DsState::Stopping(ClientStopReason::Deactivated),
+        );
+        assert_eq!(
+            up.ds_state(ClientId::new(1)),
+            DsState::Stopping(ClientStopReason::Deactivated),
+        );
+
+        // Client 2 never activated, it's still in WaitConnect and
+        // the deactivation loop considers it already done.
+        assert_eq!(
+            up.ds_state(ClientId::new(2)),
+            DsState::Connecting {
+                state: NegotiationState::WaitConnect,
+                mode: ConnectionMode::New,
+            },
+        );
+
+        // Now simulate client 2 negotiating to WaitQuorum while
+        // deactivation is in progress.
+        let cid2 = ClientId::new(2);
+        for state in [
+            NegotiationStateData::Start,
+            NegotiationStateData::WaitForPromote,
+            NegotiationStateData::WaitForRegionInfo,
+            NegotiationStateData::GetExtentVersions,
+        ] {
+            up.ds_transition(
+                cid2,
+                DsStateData::Connecting {
+                    mode: ConnectionMode::New,
+                    state,
+                },
+            );
+        }
+
+        // Simulate an ExtentVersions message, which should put Client 2 into
+        // WaitQuorum.  It should then immediately shift to deactivating.
+        warn!(up.log, "about to send ExtentVersions message");
+        up.apply(UpstairsAction::Downstairs(DownstairsAction::Client {
+            client_id: ClientId::new(2),
+            action: ClientAction::Response(Message::ExtentVersions {
+                gen_numbers: vec![],
+                flush_numbers: vec![],
+                dirty_bits: vec![],
+            }),
+        }));
+        warn!(up.log, "done sending ExtentVersions message");
+
+        // Client 2 should now be deactivating, not stuck.
+        assert_eq!(
+            up.ds_state(cid2),
+            DsState::Stopping(ClientStopReason::Deactivated),
+        );
+
+        // Complete deactivation for all three clients by having
+        // their IO tasks stop.
+        for cid in ClientId::iter() {
+            up.apply(UpstairsAction::Downstairs(DownstairsAction::Client {
+                client_id: cid,
+                action: ClientAction::TaskStopped(
+                    ClientRunResult::RequestedStop,
+                ),
+            }));
+        }
+
+        // Deactivation is complete, upstairs transitions to
+        // Initializing.
+        assert!(matches!(up.state, UpstairsState::Initializing));
+
+        let reply = ds_done_brw.wait().await;
+        assert!(reply.is_ok());
     }
 }

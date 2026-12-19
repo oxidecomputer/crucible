@@ -12,6 +12,7 @@ mod integration_tests {
     use crucible::volume::VolumeBuilder;
     use crucible::*;
     use crucible_client_types::DownstairsInfo;
+    use crucible_client_types::DownstairsInfoConnectionMode;
     use crucible_client_types::DownstairsInfoStatus;
     use crucible_client_types::RegionExtentInfo;
     use crucible_client_types::UpstairsInfoStatus;
@@ -20,6 +21,7 @@ mod integration_tests {
     use crucible_downstairs::*;
     use crucible_pantry::pantry::Pantry;
     use crucible_pantry_client::Client as CruciblePantryClient;
+    use crucible_protocol::MessageVersion;
     use httptest::{Expectation, Server, matchers::*, responders::*};
     use repair_client::Client;
     use sha2::Digest;
@@ -351,6 +353,19 @@ mod integration_tests {
         address: IpAddr,
         dataset: T,
         downstairs: Option<DownstairsClient>,
+        /// Kept so a reboot starts the downstairs with the same cap
+        max_message_version: Option<MessageVersion>,
+    }
+
+    // Apply an optional message version cap to a DownstairsBuilder
+    fn with_max_message_version(
+        builder: DownstairsBuilder,
+        max_message_version: Option<MessageVersion>,
+    ) -> DownstairsBuilder {
+        match max_message_version {
+            Some(max) => builder.set_max_message_version(max),
+            None => builder,
+        }
     }
 
     impl<T: TestDownstairsDataset> Drop for TestDownstairs<T> {
@@ -379,6 +394,34 @@ mod integration_tests {
             backend: Backend,
             clone_source: Option<SocketAddr>,
         ) -> Result<Self> {
+            Self::new_with_max_message_version(
+                address,
+                encrypted,
+                read_only,
+                blocks_per_extent,
+                extent_count,
+                problematic,
+                backend,
+                clone_source,
+                None,
+            )
+            .await
+        }
+
+        /// Like `new`, but the downstairs will only negotiate message
+        /// versions at or below `max_message_version`, if it is set.
+        #[allow(clippy::too_many_arguments)]
+        pub async fn new_with_max_message_version(
+            address: IpAddr,
+            encrypted: bool,
+            read_only: bool,
+            blocks_per_extent: u64,
+            extent_count: u32,
+            problematic: bool,
+            backend: Backend,
+            clone_source: Option<SocketAddr>,
+            max_message_version: Option<MessageVersion>,
+        ) -> Result<Self> {
             let dataset =
                 T::new(blocks_per_extent * extent_count as u64 * 512)?;
 
@@ -405,11 +448,12 @@ mod integration_tests {
                 DownstairsBuilder::from_region(region)
             };
 
-            let mut downstairs = builder
-                .set_lossy(problematic)
-                .set_logger(csl())
-                .set_test_errors(problematic, problematic, problematic)
-                .build()?;
+            let mut downstairs =
+                with_max_message_version(builder, max_message_version)
+                    .set_lossy(problematic)
+                    .set_logger(csl())
+                    .set_test_errors(problematic, problematic, problematic)
+                    .build()?;
 
             if let Some(ref clone_source) = clone_source {
                 downstairs.clone_region(*clone_source).await?
@@ -428,6 +472,7 @@ mod integration_tests {
                 address,
                 dataset,
                 downstairs: Some(downstairs),
+                max_message_version,
             })
         }
 
@@ -436,9 +481,12 @@ mod integration_tests {
         }
 
         pub async fn reboot_read_only(&mut self) -> Result<()> {
-            let downstairs = Downstairs::new_builder(&self.path()?, true)
-                .set_logger(csl())
-                .build()?;
+            let downstairs = with_max_message_version(
+                Downstairs::new_builder(&self.path()?, true),
+                self.max_message_version,
+            )
+            .set_logger(csl())
+            .build()?;
 
             self.downstairs = Some(
                 DownstairsClient::spawn(
@@ -455,15 +503,33 @@ mod integration_tests {
         }
 
         pub async fn reboot_read_write(&mut self) -> Result<()> {
-            let downstairs = Downstairs::new_builder(&self.path()?, false)
-                .set_logger(csl())
-                .build()?;
+            self.reboot_read_write_at(0, 0).await
+        }
+
+        /// Start this Downstairs read-write on the given ports.
+        ///
+        /// An Upstairs that knew this Downstairs before it stopped will find
+        /// it again at the same ports, as it would after a restart.  Port 0
+        /// picks any free port.
+        pub async fn reboot_read_write_at(
+            &mut self,
+            port: u16,
+            rport: u16,
+        ) -> Result<()> {
+            let downstairs = with_max_message_version(
+                Downstairs::new_builder(&self.path()?, false),
+                self.max_message_version,
+            )
+            .set_logger(csl())
+            .build()?;
 
             self.downstairs = Some(
                 DownstairsClient::spawn(
                     downstairs,
                     DownstairsClientSettings {
                         address: self.address,
+                        port,
+                        rport,
                         ..DownstairsClientSettings::default()
                     },
                 )
@@ -481,10 +547,24 @@ mod integration_tests {
             // Note that we don't start the new Downstairs here, so we'll clear
             // out `self.downstairs`.
             self.downstairs = None;
-            let mut downstairs = Downstairs::new_builder(&self.path()?, true)
-                .set_logger(csl())
-                .build()?;
+            let mut downstairs = with_max_message_version(
+                Downstairs::new_builder(&self.path()?, true),
+                self.max_message_version,
+            )
+            .set_logger(csl())
+            .build()?;
             downstairs.clone_region(source).await
+        }
+
+        // Stop this downstairs, freeing the port it was listening on.  Used
+        // to simulate a downstairs that is not running.  The address that was
+        // assigned during spawn is still recorded in any CrucibleOpts we
+        // handed out, so the upstairs will try (and fail) to connect to it.
+        pub async fn stop(&mut self) -> Result<()> {
+            if let Some(downstairs) = self.downstairs.take() {
+                downstairs.stop().await?;
+            }
+            Ok(())
         }
 
         pub fn address(&self) -> SocketAddr {
@@ -582,7 +662,28 @@ mod integration_tests {
             problematic: bool,
             backend: Backend,
         ) -> Result<Self> {
-            let downstairs1 = TestDownstairs::new(
+            Self::new_with_max_message_versions(
+                read_only,
+                blocks_per_extent,
+                extent_count,
+                problematic,
+                backend,
+                [None; 3],
+            )
+            .await
+        }
+
+        /// Spin off three downstairs, each capped at the matching
+        /// entry of `max_message_versions` (if set).
+        pub async fn new_with_max_message_versions(
+            read_only: bool,
+            blocks_per_extent: u64,
+            extent_count: u32,
+            problematic: bool,
+            backend: Backend,
+            max_message_versions: [Option<MessageVersion>; 3],
+        ) -> Result<Self> {
+            let downstairs1 = TestDownstairs::new_with_max_message_version(
                 "127.0.0.1".parse()?,
                 true,
                 read_only,
@@ -591,9 +692,10 @@ mod integration_tests {
                 problematic,
                 backend,
                 None,
+                max_message_versions[0],
             )
             .await?;
-            let downstairs2 = TestDownstairs::new(
+            let downstairs2 = TestDownstairs::new_with_max_message_version(
                 "127.0.0.1".parse()?,
                 true,
                 read_only,
@@ -602,9 +704,10 @@ mod integration_tests {
                 problematic,
                 backend,
                 None,
+                max_message_versions[1],
             )
             .await?;
-            let downstairs3 = TestDownstairs::new(
+            let downstairs3 = TestDownstairs::new_with_max_message_version(
                 "127.0.0.1".parse()?,
                 true,
                 read_only,
@@ -613,6 +716,7 @@ mod integration_tests {
                 problematic,
                 backend,
                 None,
+                max_message_versions[2],
             )
             .await?;
 
@@ -772,6 +876,57 @@ mod integration_tests {
             .await?;
 
         // Read parent, verify contents
+        let mut buffer = Buffer::new(10, BLOCK_SIZE);
+        volume.read(BlockIndex(0), &mut buffer).await?;
+
+        assert_eq!(vec![0x55_u8; BLOCK_SIZE * 10], &buffer[..]);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn integration_test_region_downrev_downstairs() -> Result<()> {
+        // A simple single layer volume with a read, write, read, where one
+        // downstairs only negotiates message versions up to V13.
+        const BLOCK_SIZE: usize = 512;
+
+        let tds = DefaultTestDownstairsSet::new_with_max_message_versions(
+            false,
+            5,
+            2,
+            false,
+            Backend::RawFile,
+            [Some(MessageVersion::V13), None, None],
+        )
+        .await?;
+        let opts = tds.opts();
+
+        let vcr = VolumeConstructionRequest::Volume {
+            id: Uuid::new_v4(),
+            block_size: BLOCK_SIZE as u64,
+            sub_volumes: vec![VolumeConstructionRequest::Region {
+                block_size: BLOCK_SIZE as u64,
+                blocks_per_extent: tds.blocks_per_extent(),
+                extent_count: tds.extent_count(),
+                opts,
+                generation: 1,
+            }],
+            read_only_parent: None,
+        };
+
+        let volume = Volume::construct(vcr, None, csl()).await?;
+
+        volume.activate().await?;
+
+        // Write data in
+        volume
+            .write(
+                BlockIndex(0),
+                BytesMut::from(vec![0x55; BLOCK_SIZE * 10].as_slice()),
+            )
+            .await?;
+
+        // Read it back, verify contents
         let mut buffer = Buffer::new(10, BLOCK_SIZE);
         volume.read(BlockIndex(0), &mut buffer).await?;
 
@@ -1152,6 +1307,61 @@ mod integration_tests {
         volume.activate().await?;
 
         // Read one block: should be all 0x00
+        let mut buffer = Buffer::new(1, BLOCK_SIZE);
+        volume.read(BlockIndex(0), &mut buffer).await?;
+
+        assert_eq!(vec![0x00; BLOCK_SIZE], &buffer[..]);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn integration_test_just_read_one_downstairs() -> Result<()> {
+        // Create three read-only downstairs, but only leave one of them
+        // running.  A single read-only downstairs is enough to activate a
+        // read-only upstairs, so both activation and a read should succeed.
+        const BLOCK_SIZE: usize = 512;
+
+        // small(true) creates and starts all three downstairs read only.  We
+        // capture the opts (which record all three addresses) before stopping
+        // two of them, leaving only downstairs1 running.
+        let mut tds = DefaultTestDownstairsSet::small(true).await?;
+        let opts = tds.opts();
+
+        tds.downstairs2.stop().await?;
+        tds.downstairs3.stop().await?;
+
+        // Put the region under sub_volumes (not as a read_only_parent) so that
+        // flushes are actually sent to it.
+        let vcr = VolumeConstructionRequest::Volume {
+            id: Uuid::new_v4(),
+            block_size: BLOCK_SIZE as u64,
+            sub_volumes: vec![VolumeConstructionRequest::Region {
+                block_size: BLOCK_SIZE as u64,
+                blocks_per_extent: tds.blocks_per_extent(),
+                extent_count: tds.extent_count(),
+                opts,
+                generation: 1,
+            }],
+            read_only_parent: None,
+        };
+
+        let volume = Volume::construct(vcr, None, csl()).await?;
+        volume.activate().await?;
+
+        // Read one block: should be all 0x00
+        let mut buffer = Buffer::new(1, BLOCK_SIZE);
+        volume.read(BlockIndex(0), &mut buffer).await?;
+
+        assert_eq!(vec![0x00; BLOCK_SIZE], &buffer[..]);
+
+        // Manually send a flush.  With only one downstairs running, the flush
+        // still completes: the two stopped downstairs have their jobs moved to
+        // Skipped, so the flush is complete on all clients and acks back to us.
+        // This should not hang.
+        volume.flush(None).await?;
+
+        // A second read after the flush should also complete successfully.
         let mut buffer = Buffer::new(1, BLOCK_SIZE);
         volume.read(BlockIndex(0), &mut buffer).await?;
 
@@ -3200,7 +3410,7 @@ mod integration_tests {
         let repair_addr = new_ds.repair_address();
 
         let url = format!("http://{:?}", repair_addr);
-        let repair_server = Client::new(&url);
+        let repair_server = Client::new(&url)?;
 
         // Extent are open, so the repair ready request should return false.
         let rc = repair_server.extent_repair_ready(0).await;
@@ -3235,7 +3445,7 @@ mod integration_tests {
         let repair_addr = new_ds.repair_address();
 
         let url = format!("http://{:?}", repair_addr);
-        let repair_server = Client::new(&url);
+        let repair_server = Client::new(&url)?;
 
         // Extent are not open, but the region is read only, so the requests
         // should all return true.
@@ -4220,6 +4430,163 @@ mod integration_tests {
         Ok(())
     }
 
+    /// Test that live-repair copies an extent that the guest wrote after
+    /// reconciliation, when nothing flushed between reconciliation and
+    /// live-repair (issue #1987).
+    #[tokio::test]
+    async fn integration_test_live_repair_after_reconcile_without_flush()
+    -> Result<()> {
+        const BLOCK_SIZE: usize = 512;
+
+        let mut tds = DefaultTestDownstairsSet::small(false).await?;
+        let log = csl();
+
+        // Step 1: Take actions to leave extent 0 dirty on at least one
+        // Downstairs so the next activation will use reconciliation to
+        // repair it.
+        //
+        // Write and flush to all extents.  Set a long flush timeout, so
+        // this Upstairs can't flush extent 0 clean on its own before we
+        // stop the Downstairs.
+        let mut opts = tds.opts();
+        opts.flush_timeout = Some(86400.0);
+        let (guest, io) = Guest::new(Some(log.clone()));
+        let _jh1 = up_main(opts, 1, None, io, None)?;
+        guest.activate().await?;
+        guest
+            .write(
+                BlockIndex(0),
+                BytesMut::from(vec![0x44; BLOCK_SIZE * 10].as_slice()),
+            )
+            .await?;
+        guest.flush(None).await?;
+
+        // Write to the region again, but without a flush.  Writes are
+        // fast acked, but the read must come from at least one Downstairs.
+        // With that read response we know the write has landed on at least
+        // one of the Downstairs, and that will trigger reconciliation.
+        guest
+            .write(
+                BlockIndex(0),
+                BytesMut::from(vec![0x55; BLOCK_SIZE * 10].as_slice()),
+            )
+            .await?;
+        let mut buffer = Buffer::new(1, BLOCK_SIZE);
+        guest.read(BlockIndex(0), &mut buffer).await?;
+
+        // Restart all three Downstairs, so we know there are no outstanding
+        // IOs to deal with.
+        tds.downstairs1.stop().await?;
+        tds.downstairs2.stop().await?;
+        tds.downstairs3.stop().await?;
+        tds.reboot_read_write().await?;
+
+        // Step 2: Start a new Upstairs at generation 2. This reconciles
+        // extent 0.  Set a long flush timeout to avoid a flush coming in
+        // when we don't expect it and ruining the test.
+        let mut opts = tds.opts();
+        opts.flush_timeout = Some(86400.0);
+        let (guest, io) = Guest::new(Some(log.clone()));
+        let _jh2 = up_main(opts, 2, None, io, None)?;
+        guest.activate().await?;
+
+        // Step 3: Downstairs 3 goes away, and the Upstairs marks it Offline.
+        let ds3_port = tds.downstairs3.address().port();
+        let ds3_rport = tds.downstairs3.repair_address().port();
+        tds.downstairs3.stop().await?;
+        wait_for_ds3(&guest, "Offline", |s| {
+            matches!(
+                s,
+                DownstairsInfoStatus::Connecting {
+                    mode: DownstairsInfoConnectionMode::Offline,
+                    ..
+                }
+            )
+        })
+        .await?;
+
+        // Step 4: The guest writes new data to extent 0, then enough writes
+        // to extent 1 that the Upstairs faults Downstairs 3 for too many
+        // outstanding jobs.  Downstairs 1 and 2 now have extent 0 dirty.
+        guest
+            .write(
+                BlockIndex(0),
+                BytesMut::from(vec![0x77; BLOCK_SIZE].as_slice()),
+            )
+            .await?;
+        for i in 0..IO_OUTSTANDING_MAX_JOBS + 100 {
+            guest
+                .write(
+                    BlockIndex(5 + (i as u64 % 5)),
+                    BytesMut::from(vec![0x66; BLOCK_SIZE].as_slice()),
+                )
+                .await?;
+        }
+        wait_for_ds3(&guest, "Faulted", |s| {
+            matches!(
+                s,
+                DownstairsInfoStatus::Connecting {
+                    mode: DownstairsInfoConnectionMode::Faulted,
+                    ..
+                }
+            )
+        })
+        .await?;
+
+        // Step 5: Downstairs 3 comes back at the same addresses, and
+        // live-repair runs.  Its flush and close of extent 0 is the first
+        // flush since reconciliation.
+        tds.downstairs3
+            .reboot_read_write_at(ds3_port, ds3_rport)
+            .await?;
+        wait_for_ds3(&guest, "Active", |s| {
+            matches!(s, DownstairsInfoStatus::Active)
+        })
+        .await?;
+
+        // Step 6: read back the block we wrote to extent 0.  We need the
+        // read to come back from all three Downstairs to verify they all
+        // have the same checksum.  To do that, we follow up the read
+        // with a deactivate, which will send a flush and force all the
+        // reads to come back so we can compare and verify all three are
+        // the same.  If Downstairs 3 still has the old data, the Upstairs
+        // panics with a read hash mismatch.
+        let mut buffer = Buffer::new(1, BLOCK_SIZE);
+        tokio::time::timeout(tokio::time::Duration::from_secs(30), async {
+            guest.read(BlockIndex(0), &mut buffer).await?;
+            guest.deactivate().await
+        })
+        .await??;
+        assert_eq!(vec![0x77_u8; BLOCK_SIZE], &buffer[..]);
+
+        Ok(())
+    }
+
+    /// Wait up to 60 seconds for Downstairs 3 to reach a state.
+    ///
+    /// `name` describes the state, for the error if we time out.
+    async fn wait_for_ds3<F: Fn(&DownstairsInfoStatus) -> bool>(
+        guest: &Guest,
+        name: &str,
+        f: F,
+    ) -> Result<()> {
+        for _ in 0..60 {
+            let VolumeInfo::Upstairs {
+                targets,
+                live_repair_in_progress,
+                ..
+            } = guest.query_volume_info().await?
+            else {
+                bail!("expected VolumeInfo::Upstairs");
+            };
+            if f(&targets[2].state) && !live_repair_in_progress {
+                return Ok(());
+            }
+            tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+        }
+        bail!("downstairs 3 did not become {name}")
+    }
+
     #[tokio::test]
     async fn integration_test_guest_replace_downstairs() -> Result<()> {
         // Test using the guest layer to verify we can replace
@@ -4849,7 +5216,8 @@ mod integration_tests {
         };
 
         let client =
-            CruciblePantryClient::new(&format!("http://{}", pantry_addr));
+            CruciblePantryClient::new(&format!("http://{}", pantry_addr))
+                .unwrap();
 
         client
             .attach(
@@ -5410,7 +5778,8 @@ mod integration_tests {
         .unwrap();
 
         let client =
-            CruciblePantryClient::new(&format!("http://{}", pantry_addr));
+            CruciblePantryClient::new(&format!("http://{}", pantry_addr))
+                .unwrap();
 
         let vcr = VolumeConstructionRequest::Volume {
             id: volume_id,
@@ -5923,6 +6292,56 @@ mod integration_tests {
         client.detach(&volume_id.to_string()).await.unwrap();
     }
 
+    // Test attaching and detaching the same volume multiple times
+    #[tokio::test]
+    async fn test_pantry_attach_detach_multiple() {
+        const BLOCK_SIZE: usize = 512;
+
+        // Spin off three downstairs, build our Crucible struct.
+
+        let tds = DefaultTestDownstairsSet::small(false).await.unwrap();
+
+        // Start a pantry, get the client for it
+        let (_pantry, volume_id, client) =
+            get_pantry_and_client_for_tds(&tds).await;
+
+        client.detach(&volume_id.to_string()).await.unwrap();
+
+        // Attach it again
+
+        let vcr = VolumeConstructionRequest::Volume {
+            id: volume_id,
+            block_size: BLOCK_SIZE as u64,
+            sub_volumes: vec![VolumeConstructionRequest::Region {
+                block_size: BLOCK_SIZE as u64,
+                blocks_per_extent: tds.blocks_per_extent(),
+                extent_count: tds.extent_count(),
+                opts: tds.opts(),
+                generation: 1,
+            }],
+            read_only_parent: None,
+        };
+
+        client
+            .attach(
+                &volume_id.to_string(),
+                &crucible_pantry_client::types::AttachRequest {
+                    // the type here is
+                    // crucible_pantry_client::types::VolumeConstructionRequest,
+                    // not
+                    // crucible::VolumeConstructionRequest, but they are the
+                    // same thing! take a trip through JSON
+                    // to get to the right type
+                    volume_construction_request: serde_json::from_str(
+                        &serde_json::to_string(&vcr).unwrap(),
+                    )
+                    .unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn test_volume_replace_vcr() {
         // Test of a replacement of a downstairs given two
@@ -6151,7 +6570,7 @@ mod integration_tests {
             crucible_pantry_client::types::VolumeStatus {
                 active: true,
                 seen_active: true,
-                num_job_handles: 0,
+                num_job_handles: 1,
                 info: _,
             }
         ));
@@ -6185,7 +6604,7 @@ mod integration_tests {
             crucible_pantry_client::types::VolumeStatus {
                 active: false,
                 seen_active: true,
-                num_job_handles: 0,
+                num_job_handles: 1,
                 info: _,
             }
         ));
