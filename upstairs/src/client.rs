@@ -1,15 +1,17 @@
 // Copyright 2023 Oxide Computer Company
 use crate::{
-    ClientIOStateCount, ClientId, ConnectionMode, CrucibleDecoder,
+    ClientData, ClientIOStateCount, ClientId, ConnectionMode, CrucibleDecoder,
     CrucibleError, DownstairsIO, DsState, DsStateData, EncryptionContext,
     IOState, IOop, JobId, Message, RawReadResponse, ReconcileIO,
     ReconcileIOState, RegionDefinitionStatus, RegionMetadata, cdt,
     format_job_list, integrity_hash, io_limits::ClientIOLimits,
     live_repair::ExtentInfo, upstairs::UpstairsConfig, upstairs::UpstairsState,
 };
-use crucible_common::{NegotiationError, VerboseTimeout, x509::TLSContext};
+use crucible_common::{
+    ExtentId, NegotiationError, VerboseTimeout, x509::TLSContext,
+};
 use crucible_protocol::{
-    CRUCIBLE_MESSAGE_VERSION, MessageWriter, ReconciliationId,
+    CRUCIBLE_MESSAGE_VERSION, MessageVersion, MessageWriter, ReconciliationId,
 };
 use strum::IntoDiscriminant;
 
@@ -128,7 +130,7 @@ pub(crate) struct DownstairsClient {
     /// UUID for this downstairs region
     ///
     /// Unpopulated until provided by `Message::RegionInfo`
-    region_uuid: Option<Uuid>,
+    region_uuid: RegionUuid,
 
     /// The IP:Port of each of the downstairs
     ///
@@ -156,6 +158,20 @@ pub(crate) struct DownstairsClient {
     /// Note that this is a job ID, not a downstairs flush index (contrast with
     /// [`Downstairs::next_flush`], which is a flush index).
     last_flush: Option<JobId>,
+
+    /// Message version negotiated with this downstairs
+    ///
+    /// This is set by `Message::YesItsMe` and cleared on reconnect.
+    message_version: Option<MessageVersion>,
+
+    /// Whether this downstairs reports that its region has been active
+    ///
+    /// This is `None` if we haven't asked the downstairs.  We only ask when
+    /// the negotiated version is V14 or newer and we are read-write.
+    /// If been_active is `None` or `false`, we will set it to `true` when we
+    /// tell this downstairs it has been active.
+    /// It's cleared on reconnect.
+    been_active: Option<bool>,
 
     /// Jobs that have been skipped
     pub(crate) skipped_jobs: BTreeSet<JobId>,
@@ -202,7 +218,7 @@ impl DownstairsClient {
             client_task,
             client_id,
             io_limits,
-            region_uuid: None,
+            region_uuid: RegionUuid::Unknown,
             tls_context,
             log,
             target_addr,
@@ -212,6 +228,8 @@ impl DownstairsClient {
                 state: NegotiationStateData::WaitConnect(client_connect_tx),
             },
             last_flush: None,
+            message_version: None,
+            been_active: None,
             stats: DownstairsStats::default(),
             skipped_jobs: BTreeSet::new(),
             repair_info: None,
@@ -248,15 +266,23 @@ impl DownstairsClient {
     }
 
     /// Send a `Message::HereIAm` via the client IO task
+    ///
+    /// We offer our newest version, with every older version we still
+    /// support as an alternate; the downstairs picks one of them.
     pub(crate) fn send_here_i_am(&mut self) {
+        let (newest, older) = self
+            .cfg
+            .message_versions
+            .split_first()
+            .expect("at least one supported message version");
         self.send(Message::HereIAm {
-            version: CRUCIBLE_MESSAGE_VERSION,
+            version: u32::from(*newest),
             upstairs_id: self.cfg.upstairs_id,
             session_id: self.cfg.session_id,
             generation: self.cfg.generation(),
             read_only: self.cfg.read_only,
             encrypted: self.cfg.encrypted(),
-            alternate_versions: vec![],
+            alternate_versions: older.iter().map(|v| u32::from(*v)).collect(),
         });
     }
 
@@ -516,6 +542,10 @@ impl DownstairsClient {
         // entirely; the repair address could have changed in any of these
         // cases.
         self.repair_addr = None;
+
+        // Each connection negotiates its own version and been_active.
+        self.message_version = None;
+        self.been_active = None;
 
         // If the upstairs is already active (or trying to go active), then we
         // should automatically connect to the Downstairs.
@@ -867,6 +897,22 @@ impl DownstairsClient {
     ) {
         self.target_addr = Some(new);
         self.stats.replaced += 1;
+        match self.region_uuid {
+            RegionUuid::Unknown => {
+                // This client has not sent us a UUID, so we have nothing to
+                // compare the replacement's UUID against.
+            }
+            RegionUuid::Known(old) => {
+                // Record the old UUID so we can compare it with the new one.
+                self.region_uuid = RegionUuid::Replacing { old };
+            }
+            RegionUuid::Replacing { .. } => {
+                // We replaced this client again before the last replacement
+                // sent us its UUID.  We keep the original UUID from before
+                // the first replace, since the new replacement must also be
+                // a different region from that one.
+            }
+        }
         self.halt_io_task(up_state, ClientStopReason::Replacing);
     }
 
@@ -963,7 +1009,8 @@ impl DownstairsClient {
                 matches!(
                     (state, mode),
                     (
-                        NegotiationStateData::WaitForRegionInfo,
+                        NegotiationStateData::WaitForRegionInfo
+                            | NegotiationStateData::WaitForBeenActive,
                         ConnectionMode::Offline
                     ) | (NegotiationStateData::Reconcile, ConnectionMode::New)
                         | (
@@ -1108,21 +1155,28 @@ impl DownstairsClient {
     /// If this is a read response, then the values in `responses` must
     /// _already_ be decrypted, with validated contexts stored in
     /// `responses.blocks`.
+    ///
+    /// Returns the read hash mismatch message if this client's read data does
+    /// not match the data from another client so the caller can add what it
+    /// knows about the other clients before it panics.  A mismatch on a
+    /// replayed read is only logged.
+    #[must_use]
     pub(crate) fn process_io_completion(
         &mut self,
         ds_id: JobId,
         job: &mut DownstairsIO,
         responses: Result<RawReadResponse, CrucibleError>,
         extent_info: Option<ExtentInfo>,
-    ) {
+    ) -> Option<String> {
         if job.state[self.client_id] == IOState::Skipped {
             // This job was already marked as skipped, and at that time
             // all required action was taken on it.  We can drop any more
             // processing of it here and return.
             warn!(self.log, "Dropping already skipped job {}", ds_id);
-            return;
+            return None;
         }
 
+        let mut mismatch = None;
         let new_state = match responses {
             Ok(read_data) => {
                 // Messages have already been decrypted out-of-band
@@ -1155,7 +1209,7 @@ impl DownstairsClient {
                                 if job.replay {
                                     info!(self.log, "REPLAY {msg}");
                                 } else {
-                                    panic!("{msg}");
+                                    mismatch = Some(msg);
                                 }
                             }
                         } else {
@@ -1242,6 +1296,8 @@ impl DownstairsClient {
             self.cfg.session_id,
             self.client_id,
         );
+
+        mismatch
     }
 
     /// Halts the client IO task, if not already disabled
@@ -1321,18 +1377,24 @@ impl DownstairsClient {
                     error!(self.log, "got version already");
                     return Err(NegotiationError::OutOfOrder);
                 };
-                if version != CRUCIBLE_MESSAGE_VERSION {
+                // The downstairs must pick one of the versions we offered
+                let supported = self.cfg.message_versions;
+                let Some(negotiated_version) =
+                    MessageVersion::try_from(version)
+                        .ok()
+                        .filter(|v| supported.contains(v))
+                else {
                     error!(
                         self.log,
-                        "expected version {}, got {}",
-                        CRUCIBLE_MESSAGE_VERSION,
-                        version
+                        "expected one of versions {supported:?}, got {version}",
                     );
                     return Err(NegotiationError::IncompatibleVersion {
                         expected: CRUCIBLE_MESSAGE_VERSION,
                         actual: version,
                     });
-                }
+                };
+                info!(self.log, "negotiated version {negotiated_version}");
+                self.message_version = Some(negotiated_version);
                 self.repair_addr = Some(repair_addr);
                 *state = NegotiationStateData::WaitForPromote;
                 self.send(Message::PromoteToActive {
@@ -1345,8 +1407,8 @@ impl DownstairsClient {
             Message::VersionMismatch { version } => {
                 error!(
                     self.log,
-                    "downstairs version is {version}, \
-                     ours is {CRUCIBLE_MESSAGE_VERSION}"
+                    "downstairs version is {version}, ours are {:?}",
+                    self.cfg.message_versions,
                 );
                 Err(NegotiationError::IncompatibleVersion {
                     expected: CRUCIBLE_MESSAGE_VERSION,
@@ -1474,47 +1536,74 @@ impl DownstairsClient {
                  * provided when the upstairs stairs. When that happens, they
                  * can be verified here.
                  */
-                if let Some(uuid) = self.region_uuid {
-                    if uuid != region_def.uuid() {
-                        // If we are replacing the downstairs, then a new UUID
-                        // is okay.
-                        if mode == ConnectionMode::Replaced {
-                            warn!(
-                                self.log,
-                                "Replace downstairs uuid:{} with {}",
-                                uuid,
-                                region_def.uuid(),
-                            );
+                let new_uuid = region_def.uuid();
+
+                // The region UUID records whether a replace was requested
+                // since this client last sent us a UUID, if it has sent one.
+                // For a replacement, we also check that the connection mode
+                // is one a replaced client can be in.
+                match self.region_uuid {
+                    RegionUuid::Unknown => {}
+                    RegionUuid::Known(uuid) => {
+                        if uuid == new_uuid {
+                            info!(self.log, "Returning UUID:{uuid} matches");
                         } else {
-                            // If we are not yet active (and, as such, we have
-                            // not finished reconciliation), we can replace a
-                            // downstairs here.
-                            match up_state {
-                                UpstairsState::Initializing
-                                | UpstairsState::GoActive(_) => {
-                                    warn!(
-                                        self.log,
-                                        "Replace {} with {} before active",
-                                        uuid,
-                                        region_def.uuid(),
-                                    );
-                                }
-                                _ => {
-                                    panic!(
-                                        "New client:{} uuid:{} does not match \
-                                         existing {} ds_state:{:?} \
-                                         up_state:{:?}",
-                                        self.client_id,
-                                        region_def.uuid(),
-                                        uuid,
-                                        self.state(),
-                                        up_state,
-                                    );
-                                }
-                            }
+                            // A different region showed up at this address
+                            // without a replace request.
+                            panic!(
+                                "New client:{} uuid:{new_uuid} does not \
+                                 match existing {uuid} ds_state:{:?} \
+                                 up_state:{:?}",
+                                self.client_id,
+                                self.state(),
+                                up_state,
+                            );
                         }
-                    } else {
-                        info!(self.log, "Returning UUID:{} matches", uuid);
+                    }
+                    RegionUuid::Replacing { old } => {
+                        if old == new_uuid {
+                            // A replacement is always a new region, so it
+                            // should never report the UUID of the region it
+                            // replaced.  We do not support replacing a
+                            // downstairs back to the region it replaced.
+                            panic!(
+                                "Replacement client:{} uuid:{new_uuid} \
+                                 matches the replaced region ds_state:{:?} \
+                                 up_state:{:?}",
+                                self.client_id,
+                                self.state(),
+                                up_state,
+                            );
+                        }
+
+                        // We called replace() on this client after it sent
+                        // us a UUID, and this is the replacement's first
+                        // RegionInfo.  A replacement can only be in
+                        // Replaced, Faulted, or New mode.  New while we are
+                        // active is only possible for a read only Upstairs.
+                        let expected_mode = match mode {
+                            ConnectionMode::Replaced
+                            | ConnectionMode::Faulted => true,
+                            ConnectionMode::New => {
+                                !matches!(up_state, UpstairsState::Active)
+                                    || self.cfg.read_only
+                            }
+                            ConnectionMode::Offline => false,
+                        };
+                        if !expected_mode {
+                            panic!(
+                                "Replacement client:{} uuid:{new_uuid} in \
+                                 unexpected mode ds_state:{:?} \
+                                 up_state:{:?}",
+                                self.client_id,
+                                self.state(),
+                                up_state,
+                            );
+                        }
+                        warn!(
+                            self.log,
+                            "Replace downstairs uuid:{old} with {new_uuid}",
+                        );
                     }
                 }
 
@@ -1525,7 +1614,7 @@ impl DownstairsClient {
                  * good, so the insert is unnecessary, but will result in the
                  * same UUID.
                  */
-                self.region_uuid = Some(region_def.uuid());
+                self.region_uuid = RegionUuid::Known(new_uuid);
 
                 /*
                  * If there is an expected region definition of any kind
@@ -1556,41 +1645,25 @@ impl DownstairsClient {
 
                 *ddef = RegionDefinitionStatus::Received(region_def);
 
-                // Match on the current state of this downstairs
-                match mode {
-                    ConnectionMode::Offline => {
-                        /*
-                         * If we are coming from state Offline, then it means
-                         * the downstairs has departed then came back in short
-                         * enough time that it does not have to go into full
-                         * recovery/repair mode. If we have verified that the
-                         * UUID and region info is the same, we can reconnect
-                         * and let any outstanding work be replayed to catch us
-                         * up.  We do need to tell the downstairs the last flush
-                         * ID it had ACKd to us.
-                         */
-                        let lf = self.last_flush;
-                        info!(
-                            self.log,
-                            "send last flush ID to this DS: {:?}", lf
-                        );
-                        self.send(Message::LastFlush {
-                            last_flush_number: lf,
-                        });
-                        self.set_active();
-                        Ok(NegotiationResult::Replay)
-                    }
-                    ConnectionMode::New
-                    | ConnectionMode::Faulted
-                    | ConnectionMode::Replaced => {
-                        /*
-                         * Ask for the current version of all extents.
-                         */
-                        *state = NegotiationStateData::GetExtentVersions;
-                        self.send(Message::ExtentVersionsPlease);
-                        Ok(NegotiationResult::NotDone)
-                    }
+                // On V14, the next step in negotiation for a read-write upstairs
+                // is to ask if this region has been active.
+                if self.message_version >= Some(MessageVersion::V14)
+                    && !self.cfg.read_only
+                {
+                    *state = NegotiationStateData::WaitForBeenActive;
+                    self.send(Message::BeenActivePlease);
+                    return Ok(NegotiationResult::NotDone);
                 }
+                Ok(self.negotiate_by_mode(mode))
+            }
+            Message::BeenActive { been_active } => {
+                if !matches!(state, NegotiationStateData::WaitForBeenActive) {
+                    error!(self.log, "Received BeenActive out of order!");
+                    return Err(NegotiationError::OutOfOrder);
+                }
+                info!(self.log, "downstairs been_active: {been_active}");
+                self.been_active = Some(been_active);
+                Ok(self.negotiate_by_mode(mode))
             }
             Message::ExtentVersions {
                 gen_numbers,
@@ -1601,6 +1674,33 @@ impl DownstairsClient {
                     error!(self.log, "Received ExtentVersions out of order!");
                     return Err(NegotiationError::OutOfOrder);
                 }
+                if matches!(
+                    mode,
+                    ConnectionMode::Faulted | ConnectionMode::Replaced
+                ) {
+                    // Log the first extents, as startup reconcile does, so
+                    // we can see what this downstairs came back with before
+                    // live-repair compares it.
+                    const MAX_LOG: usize = 12;
+                    let n = flush_numbers.len().min(MAX_LOG);
+                    let cid = self.client_id;
+                    info!(
+                        self.log,
+                        "[{cid}]LR flush_numbers[0..{n}]: {:?}",
+                        &flush_numbers[..n]
+                    );
+                    info!(
+                        self.log,
+                        "[{cid}]LR generation[0..{n}]: {:?}",
+                        &gen_numbers[..n]
+                    );
+                    info!(
+                        self.log,
+                        "[{cid}]LR dirty[0..{n}]: {:?}",
+                        &dirty_bits[..n]
+                    );
+                }
+
                 /*
                  * Record this downstairs region info for later
                  * comparison with the other downstairs in this
@@ -1647,6 +1747,53 @@ impl DownstairsClient {
                 "{} [{}] invalid message in continue_negotiation: {m:?}",
                 self.cfg.session_id, self.client_id
             ),
+        }
+    }
+
+    /// Figure out and send the next negotiation message after `RegionInfo`
+    /// (and possibly `BeenActive`, if we asked for it)
+    ///
+    /// The next step depends on the current connection mode.
+    ///
+    /// # Panics
+    /// If the state is not `DsStateData::Connecting`
+    fn negotiate_by_mode(&mut self, mode: ConnectionMode) -> NegotiationResult {
+        // Match on the current state of this downstairs
+        match mode {
+            ConnectionMode::Offline => {
+                // If we are coming from state Offline, then it means
+                // the downstairs has departed then came back in short
+                // enough time that it does not have to go into full
+                // recovery/repair mode. If we have verified that the
+                // UUID and region info is the same, we can reconnect
+                // and let any outstanding work be replayed to catch us
+                // up.  We do need to tell the downstairs the last flush
+                // ID it had ACKd to us.
+                let lf = self.last_flush;
+                info!(self.log, "send last flush ID to this DS: {:?}", lf);
+                self.send(Message::LastFlush {
+                    last_flush_number: lf,
+                });
+                self.set_active();
+                // This downstairs was already active in this session.  Tell
+                // it again, in case it didn't record that before it left.
+                self.send_you_have_been_active();
+                NegotiationResult::Replay
+            }
+            ConnectionMode::New
+            | ConnectionMode::Faulted
+            | ConnectionMode::Replaced => {
+                /*
+                 * Ask for the current version of all extents.
+                 */
+                let DsStateData::Connecting { state, .. } = &mut self.state
+                else {
+                    unreachable!("checked by our caller");
+                };
+                *state = NegotiationStateData::GetExtentVersions;
+                self.send(Message::ExtentVersionsPlease);
+                NegotiationResult::NotDone
+            }
         }
     }
 
@@ -1791,7 +1938,7 @@ impl DownstairsClient {
     }
 
     pub(crate) fn id(&self) -> Option<Uuid> {
-        self.region_uuid
+        self.region_uuid.id()
     }
 
     pub(crate) fn target_addr(&self) -> Option<SocketAddr> {
@@ -1800,6 +1947,76 @@ impl DownstairsClient {
 
     pub(crate) fn repair_addr(&self) -> Option<SocketAddr> {
         self.repair_addr
+    }
+
+    // Nothing outside of tests uses this yet
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn been_active(&self) -> Option<bool> {
+        self.been_active
+    }
+
+    /// Tells the downstairs that its region has been active
+    ///
+    /// We only send this when the negotiated version is V14 or newer and we
+    /// are read-write.  Otherwise, this does nothing.
+    pub(crate) fn send_you_have_been_active(&mut self) {
+        if self.message_version < Some(MessageVersion::V14)
+            || self.cfg.read_only
+        {
+            return;
+        }
+        info!(self.log, "sending YouHaveBeenActive");
+        self.send(Message::YouHaveBeenActive {
+            upstairs_id: self.cfg.upstairs_id,
+            session_id: self.cfg.session_id,
+        });
+        self.been_active = Some(true);
+    }
+
+    /// Sets the negotiated message version without negotiating
+    #[cfg(test)]
+    pub(crate) fn set_message_version(&mut self, version: MessageVersion) {
+        self.message_version = Some(version);
+    }
+}
+
+/// Information about a downstairs' region UUID
+///
+/// The region UUID tells us if a downstairs that reconnects is the same
+/// region that we had before.  If we are replacing a downstairs, then the
+/// UUID must be different.  If we are not replacing and the UUID is
+/// different, then we are attempting to connect to the wrong downstairs and
+/// must not connect.
+///
+/// A UUID alone does not tell us that the downstairs was replaced and its UUID
+/// is about to change.  Because there is a delay between when we decide to
+/// replace a downstairs, and the new downstairs showing up and telling us its
+/// UUID, we indicate that here with the `Replacing` state.  This alerts us to
+/// the situation that we expect a new UUID to be coming, but also allows us to
+/// still report the old UUID which can be useful when logging the winding down
+/// of a task that was responsible for the connection to the old Downstairs.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum RegionUuid {
+    /// We have not received a region UUID yet
+    Unknown,
+
+    /// The region UUID from the last `Message::RegionInfo`
+    Known(Uuid),
+
+    /// The downstairs was replaced, and the replacement has not yet sent its
+    /// region UUID
+    Replacing { old: Uuid },
+}
+
+impl RegionUuid {
+    /// Returns the region UUID, or the old UUID while we are replacing
+    fn id(&self) -> Option<Uuid> {
+        match self {
+            RegionUuid::Unknown => None,
+            RegionUuid::Known(uuid) | RegionUuid::Replacing { old: uuid } => {
+                Some(*uuid)
+            }
+        }
     }
 }
 
@@ -1820,12 +2037,17 @@ impl DownstairsClient {
 ///                  │
 ///         ┌────────▼──────────┐
 ///         │ WaitForRegionInfo │
+///         └────────┬──────────┘
+///                  │
+///         ┌────────▼──────────┐
+///         │ WaitForBeenActive │
 ///         └──┬──────────────┬─┘
 ///    Offline │              │ New / Faulted / Replaced
 ///   (replay) │         ┌────▼────────────┐
 ///            │         │GetExtentVersions│
 ///            │         └─┬─────────────┬─┘
-///            │           │ New         │ Faulted / Replaced
+///            │     New / │             │ Faulted / Replaced
+///            │ Replaced* │             │
 ///            │    ┌──────▼───┐    ┌────▼──────────┐
 ///            │    │WaitQuorum│    │LiveRepairReady│
 ///            │    └────┬─────┘    └─┬──┬──────────┘
@@ -1838,6 +2060,13 @@ impl DownstairsClient {
 ///            └─────► Done ◄────────────┘
 ///                  └──────┘
 /// ```
+///
+/// `WaitForBeenActive` is only used when the negotiated version is V14 or
+/// newer and we are read-write; otherwise, `WaitForRegionInfo` goes directly
+/// to the next state.
+///
+/// \* A `Replaced` downstairs goes to `WaitQuorum` if the upstairs is still
+/// going active (`Initializing` or `GoActive`).
 ///
 /// `Done` isn't actually present in the state machine; it's indicated by
 /// returning a [`NegotiationResult`] other than [`NegotiationResult::NotDone`].
@@ -1864,6 +2093,13 @@ pub enum NegotiationStateData {
 
     /// Waiting to hear `RegionInfo` from the client
     WaitForRegionInfo,
+
+    /// Waiting to hear `BeenActive` from the client
+    ///
+    /// This is only used for read-write regions.
+    //
+    // It is also only used when the negotiated version is V14 or newer.
+    WaitForBeenActive,
 
     /// Waiting to hear `ExtentVersions` from the client
     GetExtentVersions,
@@ -1902,6 +2138,11 @@ impl NegotiationStateData {
                 _
             ) | (
                 NegotiationStateData::WaitForRegionInfo,
+                NegotiationStateData::WaitForBeenActive,
+                _
+            ) | (
+                NegotiationStateData::WaitForRegionInfo
+                    | NegotiationStateData::WaitForBeenActive,
                 NegotiationStateData::GetExtentVersions,
                 ConnectionMode::New
                     | ConnectionMode::Faulted
@@ -1928,6 +2169,48 @@ pub(crate) enum NegotiationResult {
     WaitQuorum,
     Replay,
     LiveRepair,
+}
+
+/// The state of the other clients and of live-repair.  We use this when a
+/// read's data does not match the data from another client.
+#[derive(Debug)]
+pub(crate) struct MismatchContext {
+    pub states: ClientData<DsState>,
+    /// The live-repair source, the extent being repaired, and the lowest job
+    /// ID the clients under repair consider, if live-repair is running
+    pub repair: Option<(ClientId, ExtentId, JobId)>,
+    /// Blocks per extent
+    pub extent_size: Option<u64>,
+}
+
+impl MismatchContext {
+    pub(crate) fn describe(&self, work: &IOop) -> String {
+        let states: Vec<String> =
+            self.states.iter().map(|s| s.to_string()).collect();
+        let repair = match self.repair {
+            Some((source, extent, min_id)) => {
+                format!("source {source} extent {extent} min_id {min_id}")
+            }
+            None => "none".to_string(),
+        };
+        let extents = match (work, self.extent_size) {
+            (
+                IOop::Read {
+                    start_block, count, ..
+                },
+                Some(es),
+            ) if *count > 0 => format!(
+                "{}..={}",
+                start_block.0 / es,
+                (start_block.0 + count - 1) / es
+            ),
+            _ => "unknown".to_string(),
+        };
+        format!(
+            "clients: [{}] live-repair: {repair} read extents: {extents}",
+            states.join(", ")
+        )
+    }
 }
 
 /// Success value from [`DownstairsClient::should_send`]
@@ -1966,7 +2249,235 @@ impl EnqueueResult {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::BlockRes;
     use slog::Discard;
+
+    fn test_client() -> DownstairsClient {
+        test_client_with(false, MessageVersion::supported())
+    }
+
+    fn test_client_with(
+        read_only: bool,
+        message_versions: &'static [MessageVersion],
+    ) -> DownstairsClient {
+        DownstairsClient::new(
+            ClientId::new(0),
+            Arc::new(UpstairsConfig {
+                upstairs_id: Uuid::new_v4(),
+                session_id: Uuid::new_v4(),
+                generation: AtomicU64::new(1),
+                read_only,
+                encryption_context: None,
+                message_versions,
+            }),
+            None,
+            ClientIOLimits::new(100, 1024 * 1024),
+            Logger::root(Discard, o!()),
+            None,
+        )
+    }
+
+    /// Send `YesItsMe` with the given version to a client that is waiting
+    /// for it, returning the result of negotiation
+    fn yes_its_me(version: u32) -> Result<NegotiationResult, NegotiationError> {
+        let mut client = test_client();
+        client.set_active_request();
+        let mut ddef = RegionDefinitionStatus::WaitingForDownstairs;
+        client.continue_negotiation(
+            Message::YesItsMe {
+                version,
+                repair_addr: "127.0.0.1:1234".parse().unwrap(),
+            },
+            &UpstairsState::Initializing,
+            &mut ddef,
+        )
+    }
+
+    #[test]
+    fn test_yes_its_me_supported_versions() {
+        // Verify every supported version we offer is accepted
+        for v in MessageVersion::supported() {
+            assert!(matches!(
+                yes_its_me(u32::from(*v)),
+                Ok(NegotiationResult::NotDone)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_yes_its_me_unsupported_versions() {
+        // Versions we don't offer are rejected, including known versions
+        // that are older or newer than our supported set.
+        let supported = MessageVersion::supported();
+        let newest = u32::from(supported[0]);
+        let oldest = u32::from(supported[supported.len() - 1]);
+        for v in [0, oldest - 1, newest + 1, u32::MAX] {
+            assert!(
+                matches!(
+                    yes_its_me(v),
+                    Err(NegotiationError::IncompatibleVersion { actual, .. })
+                        if actual == v
+                ),
+                "version {v} should be rejected"
+            );
+        }
+    }
+
+    /// Message versions for a client that can negotiate V14
+    const V14_V13: &[MessageVersion] =
+        &[MessageVersion::V14, MessageVersion::V13];
+
+    /// Steps a new client to `WaitForRegionInfo` with the given mode and
+    /// negotiated version, then sends it `RegionInfo`
+    ///
+    /// Returns the result of sending `RegionInfo`
+    fn send_region_info(
+        client: &mut DownstairsClient,
+        mode: ConnectionMode,
+        version: MessageVersion,
+    ) -> Result<NegotiationResult, NegotiationError> {
+        let up_state = UpstairsState::Initializing;
+        for state in [
+            NegotiationStateData::Start,
+            NegotiationStateData::WaitForPromote,
+            NegotiationStateData::WaitForRegionInfo,
+        ] {
+            client.checked_state_transition(
+                &up_state,
+                DsStateData::Connecting { state, mode },
+            );
+        }
+        client.message_version = Some(version);
+        let mut ddef = RegionDefinitionStatus::WaitingForDownstairs;
+        client.continue_negotiation(
+            Message::RegionInfo {
+                region_def: crate::RegionDefinition::default(),
+            },
+            &up_state,
+            &mut ddef,
+        )
+    }
+
+    /// Sends `BeenActive` to the client, returning the result of negotiation
+    fn send_been_active(
+        client: &mut DownstairsClient,
+        been_active: bool,
+    ) -> Result<NegotiationResult, NegotiationError> {
+        let mut ddef = RegionDefinitionStatus::WaitingForDownstairs;
+        client.continue_negotiation(
+            Message::BeenActive { been_active },
+            &UpstairsState::Initializing,
+            &mut ddef,
+        )
+    }
+
+    #[test]
+    fn test_been_active_asked() {
+        // On V14, a read-write upstairs asks for BeenActive after
+        // RegionInfo.  For each connection mode, we pretend to be a
+        // downstairs that answers `false` (never been active) or `true`.
+        //
+        // ConnectionMode::New: the upstairs stores the answer as is, then
+        // moves on to GetExtentVersions.
+        //
+        // ConnectionMode::Offline: the downstairs was already active in
+        // this session, so the upstairs goes straight to Active and sends
+        // YouHaveBeenActive.  That sets the stored value to `true`,
+        // whatever the answer was.  The `false` case is a downstairs that
+        // didn't record being active before it disconnected, and this is
+        // how it gets told again.
+        //
+        // The test client can't see sent messages, so the stored value is
+        // how we check that YouHaveBeenActive was sent.
+        for (mode, answer) in [
+            (ConnectionMode::New, false),
+            (ConnectionMode::New, true),
+            (ConnectionMode::Offline, false),
+            (ConnectionMode::Offline, true),
+        ] {
+            let mut client = test_client_with(false, V14_V13);
+            let r = send_region_info(&mut client, mode, MessageVersion::V14);
+            assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+            assert_eq!(
+                client.state(),
+                DsState::Connecting {
+                    state: NegotiationState::WaitForBeenActive,
+                    mode,
+                }
+            );
+            assert_eq!(client.been_active(), None);
+
+            let r = send_been_active(&mut client, answer);
+            match mode {
+                ConnectionMode::New => {
+                    assert_eq!(client.been_active(), Some(answer));
+                    assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+                    assert_eq!(
+                        client.state(),
+                        DsState::Connecting {
+                            state: NegotiationState::GetExtentVersions,
+                            mode,
+                        }
+                    );
+                }
+                ConnectionMode::Offline => {
+                    assert_eq!(client.been_active(), Some(true));
+                    assert!(matches!(r, Ok(NegotiationResult::Replay)));
+                    assert_eq!(client.state(), DsState::Active);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn test_been_active_not_asked() {
+        // The upstairs doesn't ask, and goes from RegionInfo straight to
+        // GetExtentVersions as before, when:
+        // - the downstairs picked V13
+        // - the upstairs is read-only, even on V14
+        // A BeenActive that we didn't ask for is out of order.
+        for (read_only, version) in
+            [(false, MessageVersion::V13), (true, MessageVersion::V14)]
+        {
+            let mut client = test_client_with(read_only, V14_V13);
+            let r = send_region_info(&mut client, ConnectionMode::New, version);
+            assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+            assert_eq!(
+                client.state(),
+                DsState::Connecting {
+                    state: NegotiationState::GetExtentVersions,
+                    mode: ConnectionMode::New,
+                },
+                "read_only {read_only}, version {version}"
+            );
+            assert!(matches!(
+                send_been_active(&mut client, true),
+                Err(NegotiationError::OutOfOrder)
+            ));
+            assert_eq!(client.been_active(), None);
+        }
+    }
+
+    #[test]
+    fn test_send_you_have_been_active() {
+        // We only tell a downstairs it has been active on V14 when we are
+        // read-write.  Telling it also records that it has been active.
+        for (read_only, version, expected) in [
+            (false, MessageVersion::V14, Some(true)),
+            (false, MessageVersion::V13, None),
+            (true, MessageVersion::V14, None),
+        ] {
+            let mut client = test_client_with(read_only, V14_V13);
+            client.set_message_version(version);
+            client.send_you_have_been_active();
+            assert_eq!(
+                client.been_active(),
+                expected,
+                "read_only {read_only}, version {version}"
+            );
+        }
+    }
 
     #[test]
     fn test_set_active_request_while_replacing() {
@@ -1978,6 +2489,7 @@ mod test {
                 generation: AtomicU64::new(1),
                 read_only: false,
                 encryption_context: None,
+                message_versions: MessageVersion::supported(),
             }),
             None,
             ClientIOLimits::new(100, 1024 * 1024),
@@ -1993,6 +2505,192 @@ mod test {
 
         // This should not panic when a client is in Stopping(Replacing) state
         client.set_active_request();
+    }
+
+    /// Sends `RegionInfo` with the given region UUID to a client that is
+    /// waiting for it
+    fn send_region_uuid(
+        client: &mut DownstairsClient,
+        uuid: Uuid,
+        up_state: &UpstairsState,
+    ) -> Result<NegotiationResult, NegotiationError> {
+        let mut region_def = crate::RegionDefinition::default();
+        region_def.set_uuid(uuid);
+        let mut ddef = RegionDefinitionStatus::WaitingForDownstairs;
+        client.continue_negotiation(
+            Message::RegionInfo { region_def },
+            up_state,
+            &mut ddef,
+        )
+    }
+
+    /// Moves a connecting client to WaitForRegionInfo, keeping its mode
+    fn step_to_region_info(
+        client: &mut DownstairsClient,
+        up_state: &UpstairsState,
+    ) {
+        client.set_active_request();
+        let DsStateData::Connecting { mode, .. } = client.state_data() else {
+            panic!("client is not connecting: {:?}", client.state());
+        };
+        let mode = *mode;
+        for state in [
+            NegotiationStateData::WaitForPromote,
+            NegotiationStateData::WaitForRegionInfo,
+        ] {
+            client.checked_state_transition(
+                up_state,
+                DsStateData::Connecting { mode, state },
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_when_faulted() {
+        // Verify that a downstairs replaced while it is stopping for a fault
+        // accepts its replacement's new region UUID once we are active.
+        //
+        // When we fault, we have already asked the IO task to stop.  The
+        // replace does not change the stop reason and the downstairs restarts
+        // in ConnectionMode::Faulted instead of ConnectionMode::Replaced.  A
+        // fault alone does not allow a new UUID.
+        let up_state = UpstairsState::Active;
+        let mut client = test_client();
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active();
+
+        client.fault(&up_state, ClientFaultReason::RequestedFault);
+        client.replace(&up_state, "127.0.0.1:5555".parse().unwrap());
+        assert_eq!(
+            client.state(),
+            DsState::Stopping(ClientStopReason::Fault(
+                ClientFaultReason::RequestedFault
+            ))
+        );
+        assert_eq!(client.region_uuid, RegionUuid::Replacing { old });
+
+        // We keep reporting the old UUID until the replacement sends its
+        // own.
+        assert_eq!(client.id(), Some(old));
+
+        client.reinitialize(&up_state, true);
+        assert_eq!(
+            client.state(),
+            DsState::Connecting {
+                state: NegotiationState::Start,
+                mode: ConnectionMode::Faulted,
+            }
+        );
+
+        // The replacement connects, and its region has a new UUID.
+        step_to_region_info(&mut client, &up_state);
+        let new = Uuid::new_v4();
+        let r = send_region_uuid(&mut client, new, &up_state);
+        assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+        assert_eq!(client.region_uuid, RegionUuid::Known(new));
+        assert_eq!(client.id(), Some(new));
+    }
+
+    /// Replaces a client that is already stopping before we are active, then
+    /// checks that it restarts in ConnectionMode::New and accepts its
+    /// replacement's new region UUID
+    ///
+    /// `up_state` is our state when the client is replaced and restarted.
+    /// The replacement sends RegionInfo while we are Initializing.
+    fn check_replace_when_stopped_before_active(
+        mut client: DownstairsClient,
+        old: Uuid,
+        up_state: &UpstairsState,
+    ) {
+        let stopped = client.state();
+        assert!(matches!(stopped, DsState::Stopping(..)));
+
+        // The client is already stopping, so the replace does not change
+        // the stop reason.
+        client.replace(up_state, "127.0.0.1:5555".parse().unwrap());
+        assert_eq!(client.state(), stopped);
+        assert_eq!(client.region_uuid, RegionUuid::Replacing { old });
+
+        client.reinitialize(up_state, true);
+        let DsState::Connecting { mode, .. } = client.state() else {
+            panic!("client is not connecting: {:?}", client.state());
+        };
+        assert_eq!(mode, ConnectionMode::New);
+
+        let up_state = UpstairsState::Initializing;
+        step_to_region_info(&mut client, &up_state);
+        let new = Uuid::new_v4();
+        let r = send_region_uuid(&mut client, new, &up_state);
+        assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+        assert_eq!(client.region_uuid, RegionUuid::Known(new));
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_when_disabled() {
+        // Verify that a downstairs replaced while it is stopping because it
+        // was disabled accepts its replacement's new region UUID.
+        let up_state = UpstairsState::Initializing;
+        let mut client = test_client();
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active_request();
+
+        client.disable(&up_state);
+        assert_eq!(
+            client.state(),
+            DsState::Stopping(ClientStopReason::Disabled)
+        );
+        check_replace_when_stopped_before_active(client, old, &up_state);
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_when_negotiation_failed() {
+        // Verify that a downstairs replaced while it is stopping for a failed
+        // negotiation, before we are active, accepts its replacement's new
+        // region UUID.
+        let up_state = UpstairsState::Initializing;
+        let mut client = test_client();
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active_request();
+
+        client.abort_negotiation(
+            &up_state,
+            ClientNegotiationFailed::IncompatibleVersion,
+        );
+        check_replace_when_stopped_before_active(client, old, &up_state);
+    }
+
+    #[tokio::test]
+    async fn test_replacement_uuid_read_only_new_when_active() {
+        // Verify that a read only Upstairs accepts a replacement's new region
+        // UUID in ConnectionMode::New after we went active.
+        //
+        // The downstairs is replaced while we are trying to go active, so it
+        // restarts in ConnectionMode::New.  A read only Upstairs can go active
+        // with another downstairs while this one is still connecting.
+        let up_state = UpstairsState::GoActive(BlockRes::dummy());
+        let mut client = test_client_with(true, MessageVersion::supported());
+        let old = Uuid::new_v4();
+        client.region_uuid = RegionUuid::Known(old);
+        client.set_active_request();
+
+        client.replace(&up_state, "127.0.0.1:5555".parse().unwrap());
+        assert_eq!(client.region_uuid, RegionUuid::Replacing { old });
+        client.reinitialize(&up_state, true);
+        step_to_region_info(&mut client, &up_state);
+
+        // We go active before the replacement sends RegionInfo.
+        let up_state = UpstairsState::Active;
+        let DsState::Connecting { mode, .. } = client.state() else {
+            panic!("client is not connecting: {:?}", client.state());
+        };
+        assert_eq!(mode, ConnectionMode::New);
+        let new = Uuid::new_v4();
+        let r = send_region_uuid(&mut client, new, &up_state);
+        assert!(matches!(r, Ok(NegotiationResult::NotDone)));
+        assert_eq!(client.region_uuid, RegionUuid::Known(new));
     }
 }
 
