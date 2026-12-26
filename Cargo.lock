@@ -207,6 +207,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "api_identity"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30#13351f56a41ce0d6c6f76dc68d9eb5add02aac30"
+dependencies = [
+ "omicron-workspace-hack",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -575,7 +586,7 @@ dependencies = [
  "derive_more 0.99.20",
  "hex",
  "hkdf",
- "omicron-ledger",
+ "omicron-ledger 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "rand 0.8.6",
  "secrecy",
@@ -600,9 +611,9 @@ dependencies = [
  "anyhow",
  "chrono",
  "iddqd",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-passwords",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -1033,8 +1044,8 @@ dependencies = [
  "expectorate",
  "iddqd",
  "itertools 0.14.0",
- "omicron-common",
- "omicron-generation-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -1137,7 +1148,7 @@ source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc6
 dependencies = [
  "chrono",
  "csv",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -1434,12 +1445,12 @@ dependencies = [
  "futures-core",
  "humantime",
  "internal-dns-resolver",
- "internal-dns-types",
+ "internal-dns-types 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
  "itertools 0.15.0",
  "libc",
  "nexus-client",
- "omicron-common",
- "omicron-uuid-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "openapi-lint",
  "openapiv3",
  "oximeter",
@@ -1490,7 +1501,7 @@ dependencies = [
  "futures",
  "http",
  "hyper",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "schemars 0.8.22",
  "semver 1.0.28",
  "serde",
@@ -1647,7 +1658,7 @@ dependencies = [
  "libc",
  "mime_guess",
  "nix 0.31.3",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "opentelemetry 0.33.0",
  "opentelemetry-jaeger",
  "oximeter",
@@ -1838,7 +1849,7 @@ dependencies = [
  "hex",
  "http",
  "hyper",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "reqwest",
  "schemars 0.8.22",
  "semver 1.0.28",
@@ -2112,7 +2123,7 @@ dependencies = [
  "futures-core",
  "human_bytes",
  "indicatif",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "oximeter",
  "oximeter-producer",
  "rand 0.9.3",
@@ -2966,7 +2977,7 @@ version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53#08a7d2410a30fe11cddc68d899304e12c0980d53"
 dependencies = [
  "dropshot",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -3353,7 +3364,7 @@ dependencies = [
  "gateway-messages",
  "gateway-types",
  "iddqd",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "progenitor",
  "progenitor-extras",
@@ -3416,7 +3427,7 @@ dependencies = [
  "gateway-messages",
  "hex",
  "iddqd",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -4291,8 +4302,8 @@ dependencies = [
  "libc",
  "macaddr",
  "nix 0.31.3",
- "omicron-common",
- "omicron-uuid-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "opte-ioctl",
  "oxide-vpc",
@@ -4460,9 +4471,9 @@ dependencies = [
  "futures",
  "hickory-proto 0.25.2",
  "hickory-resolver 0.25.2",
- "internal-dns-types",
- "omicron-common",
- "omicron-uuid-kinds",
+ "internal-dns-types 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "qorb",
  "reqwest",
@@ -4477,10 +4488,27 @@ source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc6
 dependencies = [
  "anyhow",
  "chrono",
- "internal-dns-types-versions",
- "omicron-common",
- "omicron-generation-kinds",
- "omicron-uuid-kinds",
+ "internal-dns-types-versions 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-workspace-hack",
+ "schemars 0.8.22",
+ "serde",
+ "strum 0.27.2",
+]
+
+[[package]]
+name = "internal-dns-types"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30#13351f56a41ce0d6c6f76dc68d9eb5add02aac30"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "internal-dns-types-versions 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -4494,7 +4522,20 @@ source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc6
 dependencies = [
  "anyhow",
  "chrono",
- "omicron-generation-kinds",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-workspace-hack",
+ "schemars 0.8.22",
+ "serde",
+]
+
+[[package]]
+name = "internal-dns-types-versions"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30#13351f56a41ce0d6c6f76dc68d9eb5add02aac30"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
  "omicron-workspace-hack",
  "schemars 0.8.22",
  "serde",
@@ -5243,9 +5284,9 @@ dependencies = [
  "futures",
  "iddqd",
  "nexus-types",
- "omicron-common",
- "omicron-generation-kinds",
- "omicron-uuid-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "oxnet",
  "progenitor",
@@ -5266,7 +5307,7 @@ version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53#08a7d2410a30fe11cddc68d899304e12c0980d53"
 dependencies = [
  "anyhow",
- "api_identity",
+ "api_identity 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "async-trait",
  "base64 0.22.1",
  "bootstrap-agent-lockstep-types",
@@ -5289,17 +5330,17 @@ dependencies = [
  "iddqd",
  "illumos-utils",
  "indent_write",
- "internal-dns-types",
+ "internal-dns-types 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "ipnet",
  "ipnetwork",
  "itertools 0.14.0",
  "newtype-uuid",
  "newtype_derive",
  "nexus-types-versions",
- "omicron-common",
- "omicron-generation-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-passwords",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "openssl",
  "owo-colors",
@@ -5344,7 +5385,7 @@ version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53#08a7d2410a30fe11cddc68d899304e12c0980d53"
 dependencies = [
  "anyhow",
- "api_identity",
+ "api_identity 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "base64 0.22.1",
  "chrono",
  "daft",
@@ -5353,10 +5394,10 @@ dependencies = [
  "lldpd-types",
  "mg-admin-client",
  "mg-api-types",
- "omicron-common",
- "omicron-generation-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-passwords",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "openssl",
  "oxnet",
@@ -5664,7 +5705,7 @@ version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53#08a7d2410a30fe11cddc68d899304e12c0980d53"
 dependencies = [
  "anyhow",
- "api_identity",
+ "api_identity 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "async-trait",
  "backoff",
  "backon",
@@ -5680,9 +5721,56 @@ dependencies = [
  "ipnetwork",
  "itertools 0.14.0",
  "macaddr",
- "omicron-generation-kinds",
- "omicron-ledger",
- "omicron-uuid-kinds",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-ledger 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-workspace-hack",
+ "oxnet",
+ "parse-display",
+ "progenitor-client",
+ "progenitor-extras",
+ "rand 0.9.3",
+ "regress 0.10.5",
+ "reqwest",
+ "schemars 0.8.22",
+ "semver 1.0.28",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "slog",
+ "slog-error-chain",
+ "strum 0.27.2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tufaceous-artifact",
+ "uuid",
+]
+
+[[package]]
+name = "omicron-common"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30#13351f56a41ce0d6c6f76dc68d9eb5add02aac30"
+dependencies = [
+ "anyhow",
+ "api_identity 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
+ "async-trait",
+ "backoff",
+ "backon",
+ "camino",
+ "chrono",
+ "daft",
+ "dropshot",
+ "futures",
+ "hex",
+ "http",
+ "humantime",
+ "iddqd",
+ "ipnetwork",
+ "itertools 0.14.0",
+ "macaddr",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
+ "omicron-ledger 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30)",
  "omicron-workspace-hack",
  "oxnet",
  "parse-display",
@@ -5715,9 +5803,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "omicron-generation-kinds"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30#13351f56a41ce0d6c6f76dc68d9eb5add02aac30"
+dependencies = [
+ "oxide-generation",
+ "oxide-generation-macros",
+]
+
+[[package]]
 name = "omicron-ledger"
 version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53#08a7d2410a30fe11cddc68d899304e12c0980d53"
+dependencies = [
+ "async-trait",
+ "atomicwrites",
+ "camino",
+ "omicron-workspace-hack",
+ "serde",
+ "serde_json",
+ "slog",
+ "slog-error-chain",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "omicron-ledger"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30#13351f56a41ce0d6c6f76dc68d9eb5add02aac30"
 dependencies = [
  "async-trait",
  "atomicwrites",
@@ -5750,6 +5864,18 @@ dependencies = [
 name = "omicron-uuid-kinds"
 version = "0.1.0"
 source = "git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53#08a7d2410a30fe11cddc68d899304e12c0980d53"
+dependencies = [
+ "daft",
+ "newtype-uuid",
+ "newtype-uuid-macros",
+ "paste",
+ "schemars 0.8.22",
+]
+
+[[package]]
+name = "omicron-uuid-kinds"
+version = "0.1.0"
+source = "git+https://github.com/oxidecomputer/omicron?rev=13351f56a41ce0d6c6f76dc68d9eb5add02aac30#13351f56a41ce0d6c6f76dc68d9eb5add02aac30"
 dependencies = [
  "daft",
  "newtype-uuid",
@@ -6165,7 +6291,7 @@ dependencies = [
  "libc",
  "nom 7.1.3",
  "num 0.4.3",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "oxide-tokio-rt",
  "oximeter",
@@ -6212,9 +6338,9 @@ dependencies = [
  "dropshot",
  "either",
  "internal-dns-resolver",
- "internal-dns-types",
+ "internal-dns-types 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "nexus-client",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "oximeter",
  "oximeter-producer-api",
@@ -6290,7 +6416,7 @@ dependencies = [
  "chrono",
  "float-ord",
  "num 0.4.3",
- "omicron-common",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "parse-display",
  "regex",
@@ -8465,8 +8591,8 @@ dependencies = [
  "chrono",
  "daft",
  "iddqd",
- "omicron-common",
- "omicron-uuid-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "oxnet",
  "schemars 0.8.22",
@@ -8500,11 +8626,11 @@ dependencies = [
  "indent_write",
  "ipnetwork",
  "itertools 0.14.0",
- "omicron-common",
- "omicron-generation-kinds",
- "omicron-ledger",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-generation-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-ledger 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-passwords",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "oxnet",
  "propolis-api-types-versions",
@@ -9835,7 +9961,7 @@ dependencies = [
  "hex",
  "hkdf",
  "iddqd",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "rand 0.9.3",
  "secrecy",
@@ -9873,7 +9999,7 @@ dependencies = [
  "derive_more 0.99.20",
  "gfss",
  "iddqd",
- "omicron-uuid-kinds",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "rand 0.9.3",
  "schemars 0.8.22",
@@ -10709,8 +10835,8 @@ dependencies = [
  "anyhow",
  "gateway-types-versions",
  "iddqd",
- "omicron-common",
- "omicron-uuid-kinds",
+ "omicron-common 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
+ "omicron-uuid-kinds 0.1.0 (git+https://github.com/oxidecomputer/omicron?rev=08a7d2410a30fe11cddc68d899304e12c0980d53)",
  "omicron-workspace-hack",
  "oxnet",
  "schemars 0.8.22",
