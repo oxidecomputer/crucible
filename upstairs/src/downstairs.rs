@@ -988,10 +988,17 @@ impl Downstairs {
 
     /// Begins reconciliation from all downstairs in `LiveRepairReady`
     ///
+    /// Reconciliation updates each repaired extent to the highest extent
+    /// generation plus one, but never above our own generation.
+    ///
+    /// Returns `true` if repair is needed, `false` otherwise.  Returns an
+    /// error if any extent is above our generation.
+    ///
     /// # Panics
     /// If any of the downstairs is not in `LiveRepairReady`
-    #[must_use]
-    pub(crate) fn reconcile_from_live_repair_ready(&mut self) -> bool {
+    pub(crate) fn reconcile_from_live_repair_ready(
+        &mut self,
+    ) -> Result<bool, NegotiationError> {
         let mut max_flush = 0;
         let mut max_gen = 0;
         for client in self.clients.iter_mut() {
@@ -1007,7 +1014,35 @@ impl Downstairs {
                 max_gen = max_gen.max(m.generation + 1);
             }
         }
-        self.start_reconciliation(CollateData { max_gen, max_flush }, |data| {
+
+        // We passed the generation check when we activated, so every extent
+        // was below our generation then, and we have only flushed at our
+        // generation since.  An extent above our generation means something
+        // else wrote it, and we can't trust generation numbers to pick the
+        // right source, so we refuse to reconcile.
+        let requested_gen = self.cfg.generation();
+        if max_gen > requested_gen + 1 {
+            error!(
+                self.log,
+                "live-repair reconciliation found generation number {}, \
+                 larger than requested: {}",
+                max_gen,
+                requested_gen,
+            );
+            return Err(NegotiationError::GenerationNumberTooLow {
+                requested: requested_gen,
+                actual: max_gen,
+            });
+        }
+        let max_gen = max_gen.min(requested_gen);
+        info!(
+            self.log,
+            "live-repair reconciliation using generation {max_gen}, \
+             flush {max_flush}",
+        );
+
+        let collate = CollateData { max_gen, max_flush };
+        let repair_needed = self.start_reconciliation(collate, |data| {
             let DsStateData::Connecting {
                 state: NegotiationStateData::LiveRepairReady(r),
                 ..
@@ -1016,7 +1051,8 @@ impl Downstairs {
                 panic!("client is not in LiveRepairReady");
             };
             r
-        })
+        });
+        Ok(repair_needed)
     }
 
     /// Begins reconciliation, using the given collation data
@@ -3581,6 +3617,23 @@ impl Downstairs {
             .as_ref()
             .map(|r| r.reconcile_repair_needed)
             .unwrap_or(0)
+    }
+
+    /// Returns the generation number of each `ExtentFlush` in the current
+    /// reconciliation, including the one in progress
+    #[cfg(test)]
+    pub(crate) fn reconcile_flush_gens(&self) -> Vec<u64> {
+        let Some(r) = &self.reconcile else {
+            return vec![];
+        };
+        r.current_work
+            .iter()
+            .chain(r.task_list.iter())
+            .filter_map(|io| match io.op {
+                Message::ExtentFlush { gen_number, .. } => Some(gen_number),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Accessor for [`Downstairs::reconcile_repair_aborted`]

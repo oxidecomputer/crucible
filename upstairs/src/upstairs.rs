@@ -941,10 +941,20 @@ impl Upstairs {
                     self.log,
                     "all Downstairs need live-repair; doing reconciliation"
                 );
-                if self.downstairs.reconcile_from_live_repair_ready() {
-                    self.downstairs.send_next_reconciliation_req();
-                } else {
-                    self.on_reconciliation_done(false);
+                match self.downstairs.reconcile_from_live_repair_ready() {
+                    Ok(true) => {
+                        self.downstairs.send_next_reconciliation_req();
+                    }
+                    Ok(false) => {
+                        self.on_reconciliation_done(false);
+                    }
+                    Err(e) => {
+                        error!(
+                            self.log,
+                            "Failed live-repair reconciliation with: {e}"
+                        );
+                        self.set_disabled(e.into());
+                    }
                 }
             }
             LiveRepairStart::Started
@@ -4931,6 +4941,9 @@ pub(crate) mod test {
         ddef.set_extent_count(4);
 
         let mut up = Upstairs::test_default(Some(ddef), false);
+        // Our extents are at generation 1, so we must be at generation 1 or
+        // reconciliation will refuse to run.
+        up.cfg.generation.store(1, Ordering::Release);
         up.force_active().unwrap();
 
         // All three clients start active
@@ -4999,6 +5012,8 @@ pub(crate) mod test {
         ddef.set_extent_count(4);
 
         let mut up = Upstairs::test_default(Some(ddef), false);
+        // See test_downstairs_three_live_repair for why we need generation 1.
+        up.cfg.generation.store(1, Ordering::Release);
         up.force_active().unwrap();
 
         for id in ClientId::iter() {
@@ -5082,6 +5097,109 @@ pub(crate) mod test {
                     mode: ConnectionMode::New,
                     state: NegotiationState::Reconcile,
                 }
+            );
+        }
+    }
+
+    /// Builds an active Upstairs at generation `ng` with all three Downstairs
+    /// in `LiveRepairReady`, then lets it notice and start reconciliation.
+    ///
+    /// Every extent on client `i` is at generation `gens[i]` and flush 1.
+    /// Client 0 is dirty, so it is the source for every extent and each
+    /// extent gets an `ExtentFlush` that updates its generation.
+    fn three_live_repair_reconcile(ng: u64, gens: [u64; 3]) -> Upstairs {
+        let mut ddef = RegionDefinition::default();
+        ddef.set_block_size(512);
+        ddef.set_extent_size(Block::new_512(3));
+        ddef.set_extent_count(4);
+
+        let mut up = Upstairs::test_default(Some(ddef), false);
+        up.cfg.generation.store(ng, Ordering::Release);
+        up.force_active().unwrap();
+
+        for id in ClientId::iter() {
+            active_to_faulted(&mut up, id);
+        }
+        for id in ClientId::iter() {
+            faulted_to_live_repair_ready_with(
+                &mut up,
+                id,
+                RegionMetadata::new(
+                    &[gens[id.get() as usize]; 12], // generation
+                    &[1; 12],                       // flush
+                    &[id == ClientId::new(0); 12],  // dirty
+                ),
+            );
+            up.downstairs.clients[id].repair_addr =
+                Some("0.0.0.0:1".parse().unwrap());
+        }
+
+        // All three Downstairs need live-repair, so this starts
+        // reconciliation (or refuses to).
+        up.apply(UpstairsAction::NoOp);
+        up
+    }
+
+    #[test]
+    fn test_three_live_repair_reconcile_at_ng() {
+        // Test that reconciliation while active never updates an extent
+        // above our generation.  Our extents are already at our generation
+        // (5), as they would be after we flushed them, so the highest
+        // generation plus one is 6.  We must use 5 instead.
+        let up = three_live_repair_reconcile(5, [5, 5, 5]);
+
+        for id in ClientId::iter() {
+            assert_eq!(
+                up.ds_state(id),
+                DsState::Connecting {
+                    mode: ConnectionMode::New,
+                    state: NegotiationState::Reconcile,
+                }
+            );
+        }
+
+        // This is the key assertion for this test.
+        let gens = up.downstairs.reconcile_flush_gens();
+        assert_eq!(gens.len(), 12);
+        assert!(gens.iter().all(|g| *g == 5), "gens: {gens:?}");
+    }
+
+    #[test]
+    fn test_three_live_repair_reconcile_below_ng() {
+        // Test that reconciliation while active still uses the highest
+        // generation plus one when that is not above our generation.
+        let up = three_live_repair_reconcile(5, [3, 2, 3]);
+
+        let gens = up.downstairs.reconcile_flush_gens();
+        assert_eq!(gens.len(), 12);
+        assert!(gens.iter().all(|g| *g == 4), "gens: {gens:?}");
+    }
+
+    #[test]
+    fn test_three_live_repair_reconcile_above_ng() {
+        // Test that if reconciliation while active finds an extent above our
+        // generation, we refuse to reconcile and disable the Upstairs, as we
+        // do when the generation check fails at activation.
+        let up = three_live_repair_reconcile(5, [5, 6, 5]);
+
+        assert!(
+            matches!(
+                up.state,
+                UpstairsState::Disabled(CrucibleError::NegotiationError(
+                    crucible_common::NegotiationError::GenerationNumberTooLow {
+                        requested: 5,
+                        actual: 7,
+                    }
+                ))
+            ),
+            "state: {:?}",
+            up.state
+        );
+        assert_eq!(up.downstairs.reconcile_flush_gens(), Vec::<u64>::new());
+        for id in ClientId::iter() {
+            assert_eq!(
+                up.ds_state(id),
+                DsState::Stopping(ClientStopReason::Disabled)
             );
         }
     }
