@@ -4942,7 +4942,7 @@ pub(crate) mod test {
 
         let mut up = Upstairs::test_default(Some(ddef), false);
         // Our extents are at generation 1, so we must be at generation 1 or
-        // reconciliation will refuse to run.
+        // reconciliation from live-repair will refuse to run.
         up.cfg.generation.store(1, Ordering::Release);
         up.force_active().unwrap();
 
@@ -5102,11 +5102,16 @@ pub(crate) mod test {
     }
 
     /// Builds an active Upstairs at generation `ng` with all three Downstairs
-    /// in `LiveRepairReady`, then lets it notice and start reconciliation.
+    /// in `LiveRepairReady`, then applies one `UpstairsAction::NoOp`.
+    ///
+    /// `Upstairs::apply` always ends by calling
+    /// `ensure_downstairs_consistency`, which sees that all three Downstairs
+    /// need live-repair and starts reconciliation, or refuses to if an extent
+    /// is above `ng`.
     ///
     /// Every extent on client `i` is at generation `gens[i]` and flush 1.
-    /// Client 0 is dirty, so it is the source for every extent and each
-    /// extent gets an `ExtentFlush` that updates its generation.
+    /// Client 0 is dirty, so every extent needs repair even when all three
+    /// clients match, and each gets an `ExtentFlush` that sets its generation.
     fn three_live_repair_reconcile(ng: u64, gens: [u64; 3]) -> Upstairs {
         let mut ddef = RegionDefinition::default();
         ddef.set_block_size(512);
@@ -5134,15 +5139,13 @@ pub(crate) mod test {
                 Some("0.0.0.0:1".parse().unwrap());
         }
 
-        // All three Downstairs need live-repair, so this starts
-        // reconciliation (or refuses to).
         up.apply(UpstairsAction::NoOp);
         up
     }
 
     #[test]
     fn test_three_live_repair_reconcile_at_ng() {
-        // Test that reconciliation while active never updates an extent
+        // Test that reconciliation from live-repair never updates an extent
         // above our generation.  Our extents are already at our generation
         // (5), as they would be after we flushed them, so the highest
         // generation plus one is 6.  We must use 5 instead.
@@ -5166,7 +5169,7 @@ pub(crate) mod test {
 
     #[test]
     fn test_three_live_repair_reconcile_below_ng() {
-        // Test that reconciliation while active still uses the highest
+        // Test that reconciliation from live-repair still uses the highest
         // generation plus one when that is not above our generation.
         let up = three_live_repair_reconcile(5, [3, 2, 3]);
 
@@ -5177,9 +5180,9 @@ pub(crate) mod test {
 
     #[test]
     fn test_three_live_repair_reconcile_above_ng() {
-        // Test that if reconciliation while active finds an extent above our
-        // generation, we refuse to reconcile and disable the Upstairs, as we
-        // do when the generation check fails at activation.
+        // Test that if reconciliation from live-repair finds an extent above
+        // our generation, we refuse to reconcile and disable the Upstairs, as
+        // we do when the generation check fails at activation.
         let up = three_live_repair_reconcile(5, [5, 6, 5]);
 
         assert!(

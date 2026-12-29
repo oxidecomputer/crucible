@@ -3620,7 +3620,7 @@ impl Downstairs {
     }
 
     /// Returns the generation number of each `ExtentFlush` in the current
-    /// reconciliation, including the one in progress
+    /// reconciliation, including the job in progress
     #[cfg(test)]
     pub(crate) fn reconcile_flush_gens(&self) -> Vec<u64> {
         let Some(r) = &self.reconcile else {
