@@ -988,8 +988,9 @@ impl Downstairs {
 
     /// Begins reconciliation from all downstairs in `LiveRepairReady`
     ///
-    /// Reconciliation updates each repaired extent to the highest extent
-    /// generation plus one, but never above our own generation.
+    /// Reconciliation sends the source of each repaired extent a flush with
+    /// the highest generation of any extent, plus one, but never above our
+    /// own generation.
     ///
     /// Returns `true` if repair is needed, `false` otherwise.  Returns an
     /// error if any extent is above our generation.
@@ -1019,10 +1020,11 @@ impl Downstairs {
         }
 
         // We passed the generation check when we activated, so every extent
-        // was below our generation then, and we have never flushed above our
-        // generation since.  An extent above our generation means something
-        // else wrote it, and we can't trust generation numbers to pick the
-        // right source, so we refuse to reconcile.
+        // on the Downstairs we activated with was below our generation then,
+        // and we have never flushed above our generation since.  An extent
+        // above our generation means something else wrote it, and we can't
+        // trust generation numbers to pick the right source, so we refuse to
+        // reconcile.
         let requested_gen = self.cfg.generation();
         if max_gen > requested_gen + 1 {
             error!(
@@ -1036,18 +1038,18 @@ impl Downstairs {
             );
             return Err(NegotiationError::GenerationNumberTooLow {
                 requested: requested_gen,
-                actual: max_gen,
+                actual: max_gen - 1,
             });
         }
         let max_gen = max_gen.min(requested_gen);
         info!(
             self.log,
-            "live-repair reconciliation using generation {max_gen}, \
+            "live-repair reconciliation will use generation {max_gen}, \
              flush {max_flush}",
         );
 
         let collate = CollateData { max_gen, max_flush };
-        let repair_needed = self.start_reconciliation(collate, |data| {
+        Ok(self.start_reconciliation(collate, |data| {
             let DsStateData::Connecting {
                 state: NegotiationStateData::LiveRepairReady(r),
                 ..
@@ -1056,8 +1058,7 @@ impl Downstairs {
                 panic!("client is not in LiveRepairReady");
             };
             r
-        });
-        Ok(repair_needed)
+        }))
     }
 
     /// Begins reconciliation, using the given collation data

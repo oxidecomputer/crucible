@@ -5105,8 +5105,9 @@ pub(crate) mod test {
     /// in `LiveRepairReady`, then applies one `UpstairsAction::NoOp`.
     ///
     /// `Upstairs::apply` calls `ensure_downstairs_consistency` after every
-    /// action.  That sees that all three Downstairs need live-repair and starts
-    /// reconciliation, or refuses to if an extent is above `ng`.
+    /// action.  `ensure_downstairs_consistency` sees that all three Downstairs
+    /// need live-repair and starts reconciliation, or disables the Upstairs if
+    /// an extent is above `ng`.
     ///
     /// Every extent on client `i` is at generation `gens[i]` and flush 1.
     /// Every extent on client 0 is dirty, so every extent needs repair even
@@ -5191,7 +5192,7 @@ pub(crate) mod test {
                 UpstairsState::Disabled(CrucibleError::NegotiationError(
                     crucible_common::NegotiationError::GenerationNumberTooLow {
                         requested: 5,
-                        actual: 7,
+                        actual: 6,
                     }
                 ))
             ),
