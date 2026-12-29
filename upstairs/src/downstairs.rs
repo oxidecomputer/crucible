@@ -1019,12 +1019,11 @@ impl Downstairs {
             }
         }
 
-        // We passed the generation check when we activated, so every extent
-        // on the Downstairs we activated with was below our generation then,
-        // and we have never flushed above our generation since.  An extent
-        // above our generation means something else wrote it, and we can't
-        // trust generation numbers to pick the right source, so we refuse to
-        // reconcile.
+        // We passed the generation check when we activated which means every
+        // extent on the Downstairs we activated was below our generation at
+        // that time.  If we find an extent above that generation now, then
+        // something else is wrong and we can't trust this Downstairs, so
+        // we refuse to reconcile.
         let requested_gen = self.cfg.generation();
         if max_gen > requested_gen + 1 {
             error!(

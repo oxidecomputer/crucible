@@ -5101,31 +5101,35 @@ pub(crate) mod test {
         }
     }
 
-    /// Builds an active Upstairs at generation `ng` with all three Downstairs
-    /// in `LiveRepairReady`, then applies one `UpstairsAction::NoOp`.
-    ///
-    /// `Upstairs::apply` calls `ensure_downstairs_consistency` after every
-    /// action.  `ensure_downstairs_consistency` sees that all three Downstairs
-    /// need live-repair and starts reconciliation, or disables the Upstairs if
-    /// an extent is above `ng`.
-    ///
-    /// Every extent on client `i` is at generation `gens[i]` and flush 1.
-    /// Every extent on client 0 is dirty, so every extent needs repair even
-    /// when all three clients have the same generation and flush, and each
-    /// extent gets an `ExtentFlush` that sets its generation.
+    /// Builds an active Upstairs at generation `ng`.
+    /// For each downstairs, we move them through faulted to live repair
+    /// ready /// with the provided generation numbers for each client.  With
+    /// all Downstairs in `LiveRepairReady` we apply one
+    /// `UpstairsAction::NoOp` and return the Upstairs for the caller to
+    /// check the resulting state.
     fn three_live_repair_reconcile(ng: u64, gens: [u64; 3]) -> Upstairs {
         let mut ddef = RegionDefinition::default();
         ddef.set_block_size(512);
         ddef.set_extent_size(Block::new_512(3));
         ddef.set_extent_count(4);
 
+        // Set the Upstairs generation to `ng` and force the Upstairs active.
+        // This skips negotiation and the generation check at activation
+        // will not run.
         let mut up = Upstairs::test_default(Some(ddef), false);
         up.cfg.generation.store(ng, Ordering::Release);
         up.force_active().unwrap();
 
+        /// Fault all three Downstairs.
         for id in ClientId::iter() {
             active_to_faulted(&mut up, id);
         }
+
+        // Move each Downstairs to `LiveRepairReady`, as if it had reconnected
+        // and sent its extent metadata.  We set every extent on client `i` at
+        // the provided generation `gens[i]` and with flush of 1.  We mark
+        // every extent on client 0 as dirty.  The dirty bits make every
+        // extent require repair.
         for id in ClientId::iter() {
             faulted_to_live_repair_ready_with(
                 &mut up,
@@ -5136,10 +5140,13 @@ pub(crate) mod test {
                     &[id == ClientId::new(0); 12],  // dirty
                 ),
             );
+            // Make sure we have a repair address.
             up.downstairs.clients[id].repair_addr =
                 Some("0.0.0.0:1".parse().unwrap());
         }
 
+        // Applying a NoOp will cause the upstairs to look at the state of
+        // the downstairs and do validation on generation numbers.
         up.apply(UpstairsAction::NoOp);
         up
     }
@@ -5148,8 +5155,8 @@ pub(crate) mod test {
     fn test_three_live_repair_reconcile_at_ng() {
         // Test that reconciliation from live-repair never sets an extent's
         // generation above ours.  Our extents are already at our generation
-        // (5), as they would be after we flushed them, so the highest
-        // generation plus one is 6.  We must use 5 instead.
+        // (5).  We verify here that we won't use max found gen + 1 during
+        // reconciliation and instead will limit ourselves to 5.
         let up = three_live_repair_reconcile(5, [5, 5, 5]);
 
         for id in ClientId::iter() {
