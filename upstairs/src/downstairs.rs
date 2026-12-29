@@ -1016,7 +1016,7 @@ impl Downstairs {
         }
 
         // We passed the generation check when we activated, so every extent
-        // was below our generation then, and we have only flushed at our
+        // was below our generation then, and we have never flushed above our
         // generation since.  An extent above our generation means something
         // else wrote it, and we can't trust generation numbers to pick the
         // right source, so we refuse to reconcile.
@@ -3620,7 +3620,7 @@ impl Downstairs {
     }
 
     /// Returns the generation number of each `ExtentFlush` in the current
-    /// reconciliation, including the job in progress
+    /// reconciliation, whether it is in progress or still queued
     #[cfg(test)]
     pub(crate) fn reconcile_flush_gens(&self) -> Vec<u64> {
         let Some(r) = &self.reconcile else {
