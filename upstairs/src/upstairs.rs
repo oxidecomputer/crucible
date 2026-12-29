@@ -659,6 +659,10 @@ impl Upstairs {
                             mode: ConnectionMode::New,
                             ..
                         }
+                        | DsState::Connecting {
+                            mode: ConnectionMode::Faulted,
+                            state: NegotiationState::WaitConnect,
+                        }
                 ) {
                     debug!(self.log, "already deactivated {i}");
                 } else if self.downstairs.try_deactivate(i, &self.state) {
@@ -2684,6 +2688,58 @@ pub(crate) mod test {
 
         let reply = ds_done_brw.wait().await;
         assert!(reply.is_ok());
+    }
+
+    #[tokio::test]
+    async fn deactivation_preserves_faulted_client() {
+        let mut up = Upstairs::test_default(None, false);
+        up.force_active().unwrap();
+
+        let client_id = ClientId::new(0);
+        assert_eq!(up.ds_state(client_id), DsState::Active);
+
+        let barrier_id = up.downstairs.submit_barrier();
+        crate::downstairs::test::finish_job(&mut up.downstairs, barrier_id);
+
+        let (deactivate_done_brw, deactivate_done_res) = BlockOpWaiter::pair();
+        up.state = UpstairsState::Deactivating(deactivate_done_res);
+
+        up.apply(UpstairsAction::Downstairs(DownstairsAction::Client {
+            client_id,
+            action: ClientAction::TaskStopped(ClientRunResult::Finished),
+        }));
+
+        assert_eq!(
+            up.ds_state(client_id),
+            DsState::Connecting {
+                mode: ConnectionMode::Faulted,
+                state: NegotiationState::WaitConnect,
+            }
+        );
+        assert!(matches!(up.state, UpstairsState::Deactivating(..)));
+
+        for client_id in [ClientId::new(1), ClientId::new(2)] {
+            assert_eq!(
+                up.ds_state(client_id),
+                DsState::Stopping(ClientStopReason::Deactivated)
+            );
+            up.apply(UpstairsAction::Downstairs(DownstairsAction::Client {
+                client_id,
+                action: ClientAction::TaskStopped(
+                    ClientRunResult::RequestedStop,
+                ),
+            }));
+        }
+
+        assert!(matches!(up.state, UpstairsState::Initializing));
+        assert_eq!(
+            up.ds_state(ClientId::new(0)),
+            DsState::Connecting {
+                mode: ConnectionMode::Faulted,
+                state: NegotiationState::WaitConnect,
+            }
+        );
+        assert!(deactivate_done_brw.wait().await.is_ok());
     }
 
     // Job dependency tests
