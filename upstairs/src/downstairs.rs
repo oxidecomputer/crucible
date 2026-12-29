@@ -1001,17 +1001,20 @@ impl Downstairs {
     ) -> Result<bool, NegotiationError> {
         let mut max_flush = 0;
         let mut max_gen = 0;
-        for client in self.clients.iter_mut() {
+        // Highest extent generation on each client, for the error log below
+        let mut client_gens = ClientData::new(0);
+        for cid in ClientId::iter() {
             let DsStateData::Connecting {
                 state: NegotiationStateData::LiveRepairReady(data),
                 ..
-            } = client.state_data()
+            } = self.clients[cid].state_data()
             else {
                 panic!("got invalid client state");
             };
             for m in data.iter() {
                 max_flush = max_flush.max(m.flush + 1);
                 max_gen = max_gen.max(m.generation + 1);
+                client_gens[cid] = client_gens[cid].max(m.generation);
             }
         }
 
@@ -1024,10 +1027,12 @@ impl Downstairs {
         if max_gen > requested_gen + 1 {
             error!(
                 self.log,
-                "live-repair reconciliation found generation number {}, \
-                 larger than requested: {}",
-                max_gen,
+                "live-repair reconciliation found extent generation {}, \
+                 above requested generation {}; highest extent generation \
+                 per client: {:?}",
+                max_gen - 1,
                 requested_gen,
+                client_gens,
             );
             return Err(NegotiationError::GenerationNumberTooLow {
                 requested: requested_gen,
