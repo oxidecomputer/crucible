@@ -1001,8 +1001,7 @@ impl Downstairs {
         &mut self,
     ) -> Result<bool, NegotiationError> {
         let mut max_flush = 0;
-        let mut max_gen = 0;
-        // Highest extent generation on each client, for the error log below
+        // Highest extent generation on each client
         let mut client_gens = ClientData::new(0);
         for cid in ClientId::iter() {
             let DsStateData::Connecting {
@@ -1014,10 +1013,10 @@ impl Downstairs {
             };
             for m in data.iter() {
                 max_flush = max_flush.max(m.flush + 1);
-                max_gen = max_gen.max(m.generation + 1);
                 client_gens[cid] = client_gens[cid].max(m.generation);
             }
         }
+        let highest_gen = *client_gens.iter().max().unwrap();
 
         // We passed the generation check when we activated which means every
         // extent on the Downstairs we activated was below our generation at
@@ -1025,22 +1024,27 @@ impl Downstairs {
         // something else is wrong and we can't trust this Downstairs, so
         // we refuse to reconcile.
         let requested_gen = self.cfg.generation();
-        if max_gen > requested_gen + 1 {
+        if highest_gen > requested_gen {
             error!(
                 self.log,
                 "live-repair reconciliation found extent generation {}, \
                  above requested generation {}; highest extent generation \
                  per client: {:?}",
-                max_gen - 1,
+                highest_gen,
                 requested_gen,
                 client_gens,
             );
             return Err(NegotiationError::GenerationNumberTooLow {
                 requested: requested_gen,
-                actual: max_gen - 1,
+                actual: highest_gen,
             });
         }
-        let max_gen = max_gen.min(requested_gen);
+
+        // Reconciliation flushes repaired extents with one more than the
+        // highest generation it finds.  Any extent we have flushed is already
+        // at requested_gen, so that would put it above our own generation.
+        // We cap it at requested_gen instead.
+        let max_gen = (highest_gen + 1).min(requested_gen);
         info!(
             self.log,
             "live-repair reconciliation will use generation {max_gen}, \
