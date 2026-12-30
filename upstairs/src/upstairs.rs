@@ -5120,7 +5120,7 @@ pub(crate) mod test {
         up.cfg.generation.store(ng, Ordering::Release);
         up.force_active().unwrap();
 
-        /// Fault all three Downstairs.
+        // Fault all three Downstairs.
         for id in ClientId::iter() {
             active_to_faulted(&mut up, id);
         }
