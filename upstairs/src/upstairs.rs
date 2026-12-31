@@ -5103,7 +5103,7 @@ pub(crate) mod test {
 
     /// Builds an active Upstairs at generation `ng`.
     /// For each downstairs, we move them through faulted to live repair
-    /// ready /// with the provided generation numbers for each client.  With
+    /// ready with the provided generation numbers for each client.  With
     /// all Downstairs in `LiveRepairReady` we apply one
     /// `UpstairsAction::NoOp` and return the Upstairs for the caller to
     /// check the resulting state.
