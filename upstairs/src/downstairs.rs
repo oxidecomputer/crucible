@@ -988,26 +988,71 @@ impl Downstairs {
 
     /// Begins reconciliation from all downstairs in `LiveRepairReady`
     ///
+    /// Reconciliation sends the source of each repaired extent a flush with
+    /// the highest generation of any extent, plus one, but never above our
+    /// own generation.
+    ///
+    /// Returns `true` if repair is needed, `false` otherwise.  Returns an
+    /// error if any extent is above our generation.
+    ///
     /// # Panics
     /// If any of the downstairs is not in `LiveRepairReady`
-    #[must_use]
-    pub(crate) fn reconcile_from_live_repair_ready(&mut self) -> bool {
+    pub(crate) fn reconcile_from_live_repair_ready(
+        &mut self,
+    ) -> Result<bool, NegotiationError> {
         let mut max_flush = 0;
-        let mut max_gen = 0;
-        for client in self.clients.iter_mut() {
+        // Highest extent generation on each client
+        let mut client_gens = ClientData::new(0);
+        for cid in ClientId::iter() {
             let DsStateData::Connecting {
                 state: NegotiationStateData::LiveRepairReady(data),
                 ..
-            } = client.state_data()
+            } = self.clients[cid].state_data()
             else {
                 panic!("got invalid client state");
             };
             for m in data.iter() {
                 max_flush = max_flush.max(m.flush + 1);
-                max_gen = max_gen.max(m.generation + 1);
+                client_gens[cid] = client_gens[cid].max(m.generation);
             }
         }
-        self.start_reconciliation(CollateData { max_gen, max_flush }, |data| {
+        let highest_gen = *client_gens.iter().max().unwrap();
+
+        // We passed the generation check when we activated which means every
+        // extent on the Downstairs we activated was below our generation at
+        // that time.  If we find an extent above that generation now, then
+        // something else is wrong and we can't trust this Downstairs, so
+        // we refuse to reconcile.
+        let requested_gen = self.cfg.generation();
+        if highest_gen > requested_gen {
+            error!(
+                self.log,
+                "live-repair reconciliation found extent generation {}, \
+                 above requested generation {}; highest extent generation \
+                 per client: {:?}",
+                highest_gen,
+                requested_gen,
+                client_gens,
+            );
+            return Err(NegotiationError::GenerationNumberTooLow {
+                requested: requested_gen,
+                actual: highest_gen,
+            });
+        }
+
+        // Reconciliation flushes repaired extents with one more than the
+        // highest generation it finds.  Any extent we have flushed is already
+        // at requested_gen, so that would put it above our own generation.
+        // We cap it at requested_gen instead.
+        let max_gen = (highest_gen + 1).min(requested_gen);
+        info!(
+            self.log,
+            "live-repair reconciliation will use generation {max_gen}, \
+             flush {max_flush}",
+        );
+
+        let collate = CollateData { max_gen, max_flush };
+        Ok(self.start_reconciliation(collate, |data| {
             let DsStateData::Connecting {
                 state: NegotiationStateData::LiveRepairReady(r),
                 ..
@@ -1016,7 +1061,7 @@ impl Downstairs {
                 panic!("client is not in LiveRepairReady");
             };
             r
-        })
+        }))
     }
 
     /// Begins reconciliation, using the given collation data
@@ -3581,6 +3626,24 @@ impl Downstairs {
             .as_ref()
             .map(|r| r.reconcile_repair_needed)
             .unwrap_or(0)
+    }
+
+    /// Returns the generation number of each `ExtentFlush` in the current
+    /// reconciliation, whether it is the job in progress or one not yet
+    /// sent.
+    #[cfg(test)]
+    pub(crate) fn reconcile_flush_gens(&self) -> Vec<u64> {
+        let Some(r) = &self.reconcile else {
+            return vec![];
+        };
+        r.current_work
+            .iter()
+            .chain(r.task_list.iter())
+            .filter_map(|io| match io.op {
+                Message::ExtentFlush { gen_number, .. } => Some(gen_number),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Accessor for [`Downstairs::reconcile_repair_aborted`]
